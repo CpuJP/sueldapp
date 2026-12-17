@@ -1,0 +1,187 @@
+import { Tema, Disp } from "../tema.slint";
+import { RecurrentesD, App, RecurrenteFila } from "../estado.slint";
+import { Boton, Iconos, Separador, Ayuda, Titulo, TablaGastos, Paginador, Chip } from "../componentes.slint";
+import { Encabezado, Desplazable, Panel, Cifras } from "comun.slint";
+import { Dato, Desplegar } from "deudas.slint";
+
+component FilaRecurrente inherits VerticalLayout {
+    in property <RecurrenteFila> r;
+    spacing: 8px;
+    padding-top: 16px;
+    padding-bottom: 12px;
+    HorizontalLayout {
+        spacing: 20px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: root.r.nombre;
+                color: Tema.texto;
+                font-size: 16px;
+                font-weight: 700;
+                wrap: word-wrap;
+                accessible-role: text;
+            }
+            HorizontalLayout {
+                alignment: start;
+                Chip {
+                    texto: root.r.tipo;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.r.monto;
+                color: Tema.texto;
+                font-size: 16px;
+                font-weight: 700;
+                horizontal-alignment: right;
+                accessible-role: text;
+                accessible-label: root.r.monto + " al mes";
+            }
+            Ayuda {
+                text: "al mes";
+                horizontal-alignment: right;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Boton {
+                solo-icono: true;
+                icono: Iconos.lapiz;
+                etiqueta-accesible: "Editar " + root.r.nombre;
+                clicked => {
+                    RecurrentesD.editar(root.r.id);
+                }
+            }
+        }
+    }
+    GridLayout {
+        property <int> cols: Disp.pequeno ? 1 : 3;
+        spacing-horizontal: 22px;
+        spacing-vertical: 4px;
+        Dato {
+            col: mod(0, parent.cols);
+            row: floor(0 / parent.cols);
+            etiqueta: "Se paga:";
+            valor: root.r.dia;
+        }
+        Dato {
+            col: mod(1, parent.cols);
+            row: floor(1 / parent.cols);
+            etiqueta: "Por pagar:";
+            valor: root.r.por-pagar;
+        }
+        Dato {
+            col: mod(2, parent.cols);
+            row: floor(2 / parent.cols);
+            etiqueta: "Total pagado:";
+            valor: root.r.total-pagado;
+        }
+    }
+    Desplegar {
+        texto: "Ver pagos (" + root.r.num + ")";
+        abierta: root.r.abierta;
+        alternar => {
+            RecurrentesD.alternar(root.r.id);
+        }
+    }
+    if root.r.abierta: VerticalLayout {
+        spacing: 6px;
+        TablaGastos {
+            filas: root.r.filas;
+            con-mes: true;
+            abrir(id) => {
+                App.abrir-gasto(id);
+            }
+        }
+        Paginador {
+            pagina: root.r.pagina;
+            tam-indice: App.tam-pagina;
+            anterior => {
+                RecurrentesD.paginar-pagos(root.r.id, false);
+            }
+            siguiente => {
+                RecurrentesD.paginar-pagos(root.r.id, true);
+            }
+            cambiar-tam(i) => {
+                App.cambiar-tam(i);
+            }
+        }
+    }
+    Separador { }
+}
+
+export component PantallaRecurrentes inherits VerticalLayout {
+    spacing: 18px;
+    Encabezado {
+        titulo: Disp.pequeno ? "Suscripciones" : "Suscripciones y facturas";
+        Boton {
+            texto: "Nueva";
+            etiqueta-accesible: "Nueva suscripción o factura";
+            icono: Iconos.mas;
+            primario: true;
+            clicked => {
+                RecurrentesD.nueva();
+            }
+        }
+    }
+    Desplazable {
+        Panel {
+            Titulo {
+                text: "Lo que pagas cada mes";
+            }
+            Cifras {
+                columnas: 4;
+                cifras: RecurrentesD.cifras;
+            }
+        }
+        Panel {
+            Titulo {
+                text: "Activas (" + RecurrentesD.num-activas + ")";
+            }
+            Ayuda {
+                text: RecurrentesD.num-activas == 0 ? "Añade aquí lo que pagas todos los meses: suscripciones, el plan del celular, internet… La app crea el pago de cada mes por ti." : "El pago de este mes y el del siguiente se crean solos. Si una factura llega por otro valor, cámbialo en su pago.";
+            }
+            for r in RecurrentesD.activas: FilaRecurrente {
+                r: r;
+            }
+            Paginador {
+                pagina: RecurrentesD.pag-activas;
+                tam-indice: App.tam-pagina;
+                anterior => {
+                    RecurrentesD.paginar("activas", false);
+                }
+                siguiente => {
+                    RecurrentesD.paginar("activas", true);
+                }
+                cambiar-tam(i) => {
+                    App.cambiar-tam(i);
+                }
+            }
+        }
+        if RecurrentesD.num-pausadas > 0: Panel {
+            Titulo {
+                text: "En pausa (" + RecurrentesD.num-pausadas + ")";
+            }
+            for r in RecurrentesD.pausadas: FilaRecurrente {
+                r: r;
+            }
+            Paginador {
+                pagina: RecurrentesD.pag-pausadas;
+                tam-indice: App.tam-pagina;
+                anterior => {
+                    RecurrentesD.paginar("pausadas", false);
+                }
+                siguiente => {
+                    RecurrentesD.paginar("pausadas", true);
+                }
+                cambiar-tam(i) => {
+                    App.cambiar-tam(i);
+                }
+            }
+        }
+    }
+}

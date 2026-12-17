@@ -6,7 +6,9 @@ use crate::{Error, Resultado};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
-use sueldapp_dominio::{Decimal, Deuda, Estado, Gasto, Ingreso, Item, Mes, Tarjeta};
+use sueldapp_dominio::{
+    Decimal, Deuda, Estado, Gasto, Ingreso, Item, Mes, Periodo, Recurrente, Tarjeta,
+};
 
 fn dec(f: &Row, i: usize) -> rusqlite::Result<Decimal> {
     let s: String = f.get(i)?;
@@ -34,7 +36,17 @@ fn texto_opc(d: Option<Decimal>) -> Option<String> {
 }
 
 fn primera_texto(p: Option<(i32, u32)>) -> Option<String> {
-    p.map(|(a, m)| format!("{a:04}-{m:02}"))
+    p.map(texto_periodo)
+}
+
+/// Un mes como `AAAA-MM`.
+pub fn texto_periodo((a, m): Periodo) -> String {
+    format!("{a:04}-{m:02}")
+}
+
+pub fn leer_periodo(t: &str) -> Option<Periodo> {
+    let (a, m) = t.split_once('-')?;
+    Some((a.parse().ok()?, m.parse().ok()?))
 }
 
 /// Id a actualizar: el propio, o el del registro con el mismo origen.
@@ -170,7 +182,7 @@ pub fn restaurar_mes(c: &Connection, m: &MesCompleto) -> Resultado<()> {
 // ---------- Gastos ----------
 
 const COLS_GASTO: &str = "id, mes_id, concepto, monto, estado_id, categoria_id, deuda_id, \
-    tarjeta_id, desglose, nota, fuera_de_bloque, orden, origen, fecha_pago";
+    tarjeta_id, desglose, nota, fuera_de_bloque, orden, origen, fecha_pago, recurrente_id";
 
 fn fila_gasto(f: &Row) -> rusqlite::Result<Gasto> {
     Ok(Gasto {
@@ -188,6 +200,7 @@ fn fila_gasto(f: &Row) -> rusqlite::Result<Gasto> {
         orden: f.get(11)?,
         origen: f.get(12)?,
         fecha_pago: f.get(13)?,
+        recurrente_id: f.get(14)?,
     })
 }
 
@@ -220,7 +233,7 @@ pub fn gasto(c: &Connection, id: i64) -> Resultado<Gasto> {
 fn insertar_gasto(c: &Connection, g: &Gasto, id: Option<i64>) -> Resultado<i64> {
     c.execute(
         &format!(
-            "INSERT INTO gastos ({COLS_GASTO}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)"
+            "INSERT INTO gastos ({COLS_GASTO}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)"
         ),
         params![
             id,
@@ -236,7 +249,8 @@ fn insertar_gasto(c: &Connection, g: &Gasto, id: Option<i64>) -> Resultado<i64> 
             g.fuera_de_bloque,
             g.orden,
             g.origen,
-            g.fecha_pago
+            g.fecha_pago,
+            g.recurrente_id
         ],
     )?;
     Ok(c.last_insert_rowid())
@@ -246,15 +260,21 @@ pub fn guardar_gasto(c: &Connection, g: &Gasto) -> Resultado<Gasto> {
     g.validar()?;
     let id = match resolver_id(c, "gastos", g.id, &g.origen)? {
         Some(id) => {
-            // Reimportar por `origen` no trae fecha: no debe borrar la que anotó el usuario.
-            let fecha_pago = match (g.id, &g.fecha_pago) {
-                (None, None) => gasto(c, id)?.fecha_pago,
-                _ => g.fecha_pago.clone(),
+            // Reimportar por `origen` no trae fecha ni suscripción: no debe borrar las anotadas.
+            let previo = if g.id.is_none() {
+                Some(gasto(c, id)?)
+            } else {
+                None
             };
+            let fecha_pago = g
+                .fecha_pago
+                .clone()
+                .or(previo.as_ref().and_then(|p| p.fecha_pago.clone()));
+            let recurrente_id = g.recurrente_id.or(previo.and_then(|p| p.recurrente_id));
             let n = c.execute(
                 "UPDATE gastos SET mes_id=?1, concepto=?2, monto=?3, estado_id=?4, categoria_id=?5, \
                  deuda_id=?6, tarjeta_id=?7, desglose=?8, nota=?9, fuera_de_bloque=?10, orden=?11, \
-                 origen=?12, fecha_pago=?13 WHERE id=?14",
+                 origen=?12, fecha_pago=?13, recurrente_id=?15 WHERE id=?14",
                 params![
                     g.mes_id,
                     g.concepto.trim(),
@@ -269,7 +289,8 @@ pub fn guardar_gasto(c: &Connection, g: &Gasto) -> Resultado<Gasto> {
                     g.orden,
                     g.origen,
                     fecha_pago,
-                    id
+                    id,
+                    recurrente_id
                 ],
             )?;
             exigir_cambio(n)?;
@@ -402,10 +423,9 @@ fn fila_deuda(f: &Row) -> rusqlite::Result<Deuda> {
         cuotas: f.get(7)?,
         interes: dec_opc(f, 8)?,
         interes_anual: f.get(9)?,
-        primera: f.get::<_, Option<String>>(10)?.and_then(|p| {
-            let (a, m) = p.split_once('-')?;
-            Some((a.parse().ok()?, m.parse().ok()?))
-        }),
+        primera: f
+            .get::<_, Option<String>>(10)?
+            .and_then(|p| leer_periodo(&p)),
     })
 }
 
@@ -611,6 +631,123 @@ pub fn restaurar_tarjeta(c: &Connection, t: &Tarjeta, pagos: &[i64]) -> Resultad
     tarjeta(c, id)
 }
 
+// ---------- Suscripciones y facturas ----------
+
+const COLS_RECURRENTE: &str =
+    "id, nombre, factura, monto, dia_pago, categoria_id, desde, activa, notas, generado";
+
+fn fila_recurrente(f: &Row) -> rusqlite::Result<Recurrente> {
+    let desde: String = f.get(6)?;
+    Ok(Recurrente {
+        id: f.get(0)?,
+        nombre: f.get(1)?,
+        factura: f.get(2)?,
+        monto: dec(f, 3)?,
+        dia_pago: f.get(4)?,
+        categoria_id: f.get(5)?,
+        desde: leer_periodo(&desde).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                6,
+                rusqlite::types::Type::Text,
+                format!("mes inválido: {desde}").into(),
+            )
+        })?,
+        activa: f.get(7)?,
+        notas: f.get(8)?,
+        generado: f
+            .get::<_, Option<String>>(9)?
+            .and_then(|p| leer_periodo(&p)),
+    })
+}
+
+pub fn listar_recurrentes(c: &Connection) -> Resultado<Vec<Recurrente>> {
+    let mut s = c.prepare(&format!(
+        "SELECT {COLS_RECURRENTE} FROM recurrentes ORDER BY nombre COLLATE NOCASE, id"
+    ))?;
+    let v = s
+        .query_map([], fila_recurrente)?
+        .collect::<Result<_, _>>()?;
+    Ok(v)
+}
+
+pub fn recurrente(c: &Connection, id: i64) -> Resultado<Recurrente> {
+    c.query_row(
+        &format!("SELECT {COLS_RECURRENTE} FROM recurrentes WHERE id = ?1"),
+        [id],
+        fila_recurrente,
+    )
+    .optional()?
+    .ok_or(Error::NoEncontrado)
+}
+
+fn insertar_recurrente(c: &Connection, r: &Recurrente) -> Resultado<i64> {
+    c.execute(
+        &format!(
+            "INSERT INTO recurrentes ({COLS_RECURRENTE}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"
+        ),
+        params![
+            r.id,
+            r.nombre.trim(),
+            r.factura,
+            texto(r.monto),
+            r.dia_pago,
+            r.categoria_id,
+            texto_periodo(r.desde),
+            r.activa,
+            r.notas,
+            primera_texto(r.generado)
+        ],
+    )?;
+    Ok(c.last_insert_rowid())
+}
+
+pub fn guardar_recurrente(c: &Connection, r: &Recurrente) -> Resultado<Recurrente> {
+    r.validar()?;
+    let id = match r.id {
+        Some(id) => {
+            let n = c.execute(
+                "UPDATE recurrentes SET nombre=?1, factura=?2, monto=?3, dia_pago=?4, \
+                 categoria_id=?5, desde=?6, activa=?7, notas=?8, generado=?9 WHERE id=?10",
+                params![
+                    r.nombre.trim(),
+                    r.factura,
+                    texto(r.monto),
+                    r.dia_pago,
+                    r.categoria_id,
+                    texto_periodo(r.desde),
+                    r.activa,
+                    r.notas,
+                    primera_texto(r.generado),
+                    id
+                ],
+            )?;
+            exigir_cambio(n)?;
+            id
+        }
+        None => insertar_recurrente(c, r)?,
+    };
+    recurrente(c, id)
+}
+
+/// Borra la suscripción; sus pagos quedan como gastos. Devuelve los ids que tenía enlazados.
+pub fn borrar_recurrente(c: &Connection, id: i64) -> Resultado<(Recurrente, Vec<i64>)> {
+    let r = recurrente(c, id)?;
+    let pagos = ids_vinculados(c, "recurrente_id", id)?;
+    c.execute("DELETE FROM recurrentes WHERE id = ?1", [id])?;
+    Ok((r, pagos))
+}
+
+pub fn restaurar_recurrente(
+    c: &Connection,
+    r: &Recurrente,
+    pagos: &[i64],
+) -> Resultado<Recurrente> {
+    r.validar()?;
+    let id = insertar_recurrente(c, r)?;
+    revincular(c, "recurrente_id", id, pagos)?;
+    recurrente(c, id)
+}
+
 // ---------- Catálogos ----------
 
 pub fn listar_estados(c: &Connection) -> Resultado<Vec<Estado>> {
@@ -765,6 +902,10 @@ pub fn borrar_item(
                 "UPDATE gastos SET categoria_id = ?1 WHERE categoria_id = ?2",
                 params![destino, id],
             )?;
+            c.execute(
+                "UPDATE recurrentes SET categoria_id = ?1 WHERE categoria_id = ?2",
+                params![destino, id],
+            )?;
         }
         Catalogo::Fuentes => {
             let en_uso: i64 = c.query_row(
@@ -873,7 +1014,7 @@ pub fn listar_importaciones(c: &Connection) -> Resultado<Vec<Importacion>> {
 pub fn vaciar_todo(c: &Connection) -> Resultado<()> {
     c.execute_batch(
         "DELETE FROM gastos; DELETE FROM ingresos; DELETE FROM meses; DELETE FROM deudas;
-         DELETE FROM tarjetas; DELETE FROM estados; DELETE FROM categorias;
+         DELETE FROM recurrentes; DELETE FROM tarjetas; DELETE FROM estados; DELETE FROM categorias;
          DELETE FROM fuentes_ingreso;",
     )?;
     Ok(())
@@ -905,6 +1046,7 @@ mod tests {
             orden: 0,
             origen: origen.map(String::from),
             fecha_pago: None,
+            recurrente_id: None,
         }
     }
 
@@ -991,12 +1133,35 @@ mod tests {
         let m = mes_nuevo(&c);
         let mut g = nuevo_gasto(m, Some("Hoja!A1"));
         g.fecha_pago = Some("2026-11-23".into());
+        let plan = guardar_recurrente(
+            &c,
+            &Recurrente {
+                id: None,
+                nombre: "Plan móvil".into(),
+                factura: true,
+                monto: d("45000"),
+                dia_pago: Some(5),
+                categoria_id: None,
+                desde: (2026, 10),
+                activa: true,
+                notas: String::new(),
+                generado: None,
+            },
+        )
+        .unwrap();
+        g.recurrente_id = plan.id;
         let guardado = guardar_gasto(&c, &g).unwrap();
         assert_eq!(guardado.fecha_pago.as_deref(), Some("2026-11-23"));
         // Reimportación: mismo origen, sin id ni fecha.
         let r = guardar_gasto(&c, &nuevo_gasto(m, Some("Hoja!A1"))).unwrap();
         assert_eq!(r.id, guardado.id);
         assert_eq!(r.fecha_pago.as_deref(), Some("2026-11-23"));
+        assert_eq!(r.recurrente_id, plan.id);
+        // Borrar la suscripción conserva el pago; restaurarla lo vuelve a enlazar.
+        let (b, pagos) = borrar_recurrente(&c, plan.id.unwrap()).unwrap();
+        assert_eq!(gasto(&c, r.id.unwrap()).unwrap().recurrente_id, None);
+        assert_eq!(restaurar_recurrente(&c, &b, &pagos).unwrap(), plan);
+        assert_eq!(gasto(&c, r.id.unwrap()).unwrap().recurrente_id, plan.id);
         // Editar en la app sí puede quitarla.
         let mut e = r;
         e.fecha_pago = None;

@@ -290,6 +290,15 @@ pub fn redondear(d: Dinero) -> Dinero {
     d.round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
 }
 
+/// Lo que cuestan al mes las suscripciones y facturas activas.
+pub fn costo_mensual<'a>(lista: impl IntoIterator<Item = &'a crate::Recurrente>) -> Dinero {
+    lista
+        .into_iter()
+        .filter(|r| r.activa)
+        .map(|r| r.monto)
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -392,6 +401,7 @@ mod tests {
             orden: 0,
             origen: None,
             fecha_pago: None,
+            recurrente_id: None,
         }
     }
 

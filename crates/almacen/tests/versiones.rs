@@ -194,3 +194,59 @@ fn v0_6_0_agrega_el_plan_a_una_base_de_la_0_5_1() {
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// La 0.7.0 añade las suscripciones: una base de la 0.6.0 conserva sus gastos, sin enlazar.
+#[test]
+fn v0_7_0_agrega_las_suscripciones_a_una_base_de_la_0_6_0() {
+    let dir = std::env::temp_dir().join(format!("sueldapp-v070-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ruta = dir.join("base.sqlite3");
+    let _ = std::fs::remove_file(&ruta);
+    {
+        let c = rusqlite::Connection::open(&ruta).unwrap();
+        for sql in [
+            include_str!("../migraciones/0001_inicial.sql"),
+            include_str!("../migraciones/0002_fecha_pago.sql"),
+            include_str!("../migraciones/0003_cuotas_deuda.sql"),
+            include_str!("../migraciones/0004_plan_deuda.sql"),
+        ] {
+            c.execute_batch(sql).unwrap();
+        }
+        c.execute_batch(
+            "PRAGMA user_version = 4;
+             INSERT INTO meses (id, anio, mes) VALUES (1, 2026, 11);
+             INSERT INTO gastos (id, mes_id, concepto, monto, estado_id)
+             SELECT 1, 1, 'Plan móvil', '45000', id FROM estados LIMIT 1;",
+        )
+        .unwrap();
+    }
+
+    let c = abrir(&ruta).unwrap();
+    let mut g = repo::gasto(&c, 1).unwrap();
+    assert_eq!((g.concepto.as_str(), g.recurrente_id), ("Plan móvil", None));
+    assert!(repo::listar_recurrentes(&c).unwrap().is_empty());
+    let r = repo::guardar_recurrente(
+        &c,
+        &sueldapp_dominio::Recurrente {
+            id: None,
+            nombre: "Plan móvil".into(),
+            factura: true,
+            monto: g.monto,
+            dia_pago: Some(5),
+            categoria_id: None,
+            desde: (2026, 11),
+            activa: true,
+            notas: String::new(),
+            generado: None,
+        },
+    )
+    .unwrap();
+    g.recurrente_id = r.id;
+    repo::guardar_gasto(&c, &g).unwrap();
+    drop(c);
+    let c = abrir(&ruta).unwrap();
+    assert_eq!(repo::gasto(&c, 1).unwrap().recurrente_id, r.id);
+    assert_eq!(repo::listar_recurrentes(&c).unwrap(), [r]);
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}

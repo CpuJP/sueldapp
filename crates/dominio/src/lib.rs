@@ -59,6 +59,8 @@ pub struct Gasto {
     pub origen: Option<String>,
     /// Fecha de pago de la cuota o gasto, `AAAA-MM-DD`.
     pub fecha_pago: Option<String>,
+    /// Suscripción o factura que creó este pago.
+    pub recurrente_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,6 +102,25 @@ pub struct Tarjeta {
     pub dia_corte: Option<u8>,
     pub dia_pago: Option<u8>,
     pub origen: Option<String>,
+}
+
+/// Suscripción o factura que se repite cada mes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Recurrente {
+    pub id: Option<i64>,
+    pub nombre: String,
+    /// `true`: factura o contrato; `false`: suscripción.
+    pub factura: bool,
+    pub monto: Dinero,
+    pub dia_pago: Option<u8>,
+    pub categoria_id: Option<i64>,
+    /// Primer mes que se paga.
+    pub desde: Periodo,
+    /// En pausa (`false`) no crea pagos.
+    pub activa: bool,
+    pub notas: String,
+    /// Último mes cuyo pago ya se creó: así un pago borrado no vuelve a aparecer.
+    pub generado: Option<Periodo>,
 }
 
 /// Error de validación con mensaje para el usuario.
@@ -222,6 +243,26 @@ impl Tarjeta {
     }
 }
 
+impl Recurrente {
+    pub fn validar(&self) -> Result<(), Invalido> {
+        no_vacio(&self.nombre, "el nombre de la suscripción o factura")?;
+        no_negativo(self.monto, "El monto")?;
+        dia_valido(self.dia_pago, "El día de pago")?;
+        if !(2000..=2100).contains(&self.desde.0) || !(1..=12).contains(&self.desde.1) {
+            return Err(Invalido("El primer mes no es válido.".into()));
+        }
+        Ok(())
+    }
+
+    /// Fecha de pago (`AAAA-MM-DD`) en un mes; si el mes no tiene ese día, su último día.
+    pub fn fecha_pago(&self, (anio, mes): Periodo) -> Option<String> {
+        (1..=self.dia_pago?)
+            .rev()
+            .map(|d| format!("{anio:04}-{mes:02}-{d:02}"))
+            .find(|f| formato::fecha_valida(f))
+    }
+}
+
 impl Item {
     pub fn validar(&self) -> Result<(), Invalido> {
         no_vacio(&self.nombre, "un nombre")
@@ -270,6 +311,7 @@ mod tests {
             orden: 0,
             origen: None,
             fecha_pago: None,
+            recurrente_id: None,
         }
     }
 
@@ -283,6 +325,33 @@ mod tests {
         assert!(g.validar().is_ok());
         g.fecha_pago = Some("23/11/2026".into());
         assert!(g.validar().is_err());
+    }
+
+    #[test]
+    fn recurrente_valida_y_da_su_fecha() {
+        let mut r = Recurrente {
+            id: None,
+            nombre: "Plan móvil".into(),
+            factura: true,
+            monto: dec!(45000),
+            dia_pago: Some(31),
+            categoria_id: None,
+            desde: (2026, 12),
+            activa: true,
+            notas: String::new(),
+            generado: None,
+        };
+        assert!(r.validar().is_ok());
+        assert_eq!(r.fecha_pago((2026, 12)).unwrap(), "2026-12-31");
+        assert_eq!(r.fecha_pago((2027, 2)).unwrap(), "2027-02-28");
+        assert_eq!(r.fecha_pago((2028, 2)).unwrap(), "2028-02-29");
+        r.dia_pago = None;
+        assert_eq!(r.fecha_pago((2027, 2)), None);
+        r.dia_pago = Some(0);
+        assert!(r.validar().is_err());
+        r.dia_pago = None;
+        r.desde = (26, 12);
+        assert!(r.validar().is_err());
     }
 
     #[test]

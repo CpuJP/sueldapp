@@ -671,6 +671,7 @@ fn importar_original(
                     orden: i64::from(g.monto.fila),
                     origen: Some(o(celda.0, celda.1)),
                     fecha_pago: None,
+                    recurrente_id: None,
                 },
             )?;
             conteos.gastos += 1;

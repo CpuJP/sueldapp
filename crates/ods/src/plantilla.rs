@@ -533,6 +533,7 @@ pub fn importar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<(),
                 orden: i64::from(f.numero),
                 origen: Some(o.clone()),
                 fecha_pago: None,
+                recurrente_id: None,
             },
         )?;
         suma_hoja += monto;

@@ -3,7 +3,7 @@ import { DeudasD, TarjetasD, App, DeudaFila, TarjetaFila } from "../estado.slint
 import { Boton, Iconos, Progreso, Separador, Ayuda, Titulo, TablaGastos, Paginador, Chip } from "../componentes.slint";
 import { Encabezado, Desplazable, Panel } from "comun.slint";
 
-component Dato inherits HorizontalLayout {
+export component Dato inherits HorizontalLayout {
     in property <string> etiqueta;
     in property <string> valor;
     in property <bool> negativo;
@@ -23,7 +23,7 @@ component Dato inherits HorizontalLayout {
     }
 }
 
-component Desplegar inherits Rectangle {
+export component Desplegar inherits Rectangle {
     in property <string> texto;
     in property <bool> abierta;
     callback alternar();

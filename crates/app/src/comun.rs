@@ -80,6 +80,9 @@ pub fn fila(g: &GastoVista) -> Fila {
     if let Some(t) = &g.tarjeta {
         et.push(format!("Tarjeta: {t}"));
     }
+    if g.gasto.recurrente_id.is_some() {
+        et.push("Se repite cada mes".into());
+    }
     if g.gasto.fuera_de_bloque {
         et.push("No cuenta en el total".into());
     }

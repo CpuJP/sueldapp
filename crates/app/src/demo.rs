@@ -4,7 +4,7 @@
 use std::str::FromStr;
 use sueldapp_almacen::repo::{self, Catalogo};
 use sueldapp_almacen::{Connection, Resultado};
-use sueldapp_dominio::{Decimal, Deuda, Gasto, Ingreso, Mes, Tarjeta};
+use sueldapp_dominio::{Decimal, Deuda, Gasto, Ingreso, Mes, Recurrente, Tarjeta};
 
 fn d(s: &str) -> Decimal {
     Decimal::from_str(s).unwrap_or_default()
@@ -60,6 +60,34 @@ pub fn sembrar(c: &Connection) -> Resultado<()> {
         },
     )?
     .id;
+
+    let recurrente = |nombre: &str, factura, monto: &str, dia, desde, generado| {
+        repo::guardar_recurrente(
+            c,
+            &Recurrente {
+                id: None,
+                nombre: nombre.into(),
+                factura,
+                monto: d(monto),
+                dia_pago: Some(dia),
+                categoria_id: Some(servicios),
+                desde,
+                activa: true,
+                notas: String::new(),
+                generado,
+            },
+        )
+        .map(|x| x.id)
+    };
+    let movil = recurrente(
+        "Internet y móvil",
+        true,
+        "89900",
+        10,
+        (2026, 7),
+        Some((2026, 12)),
+    )?;
+    recurrente("Música en línea", false, "16900", 28, (2026, 12), None)?;
 
     for (i, mes) in (7..=12).enumerate() {
         let m = repo::guardar_mes(
@@ -147,6 +175,7 @@ pub fn sembrar(c: &Connection) -> Resultado<()> {
             gastos.into_iter().enumerate()
         {
             let periodo = repo::mes(c, m)?;
+            let recurrente_id = movil.filter(|_| concepto == "Internet y móvil");
             repo::guardar_gasto(
                 c,
                 &Gasto {
@@ -163,7 +192,11 @@ pub fn sembrar(c: &Connection) -> Resultado<()> {
                     fuera_de_bloque: false,
                     orden: orden as i64,
                     origen: None,
-                    fecha_pago: deuda_id.map(|_| format!("{}-{:02}-23", periodo.anio, periodo.mes)),
+                    fecha_pago: deuda_id
+                        .map(|_| 23)
+                        .or(recurrente_id.map(|_| 10))
+                        .map(|dia| format!("{}-{:02}-{dia}", periodo.anio, periodo.mes)),
+                    recurrente_id,
                 },
             )?;
         }

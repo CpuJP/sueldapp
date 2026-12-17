@@ -2,10 +2,12 @@
 
 use crate::comun::{fila, modelo, s, textos};
 use crate::estado::{
-    guardar_ajustes, hoy_iso, AccionConfirmada, Ajustes, Deshacer, Estado, Formulario,
+    guardar_ajustes, hoy, hoy_iso, AccionConfirmada, Ajustes, Deshacer, Estado, Formulario,
 };
 use crate::notificaciones::{self, Tipo};
-use crate::vistas::{self, DeudaEntrada, GastoEntrada, IngresoEntrada, TarjetaEntrada};
+use crate::vistas::{
+    self, DeudaEntrada, GastoEntrada, IngresoEntrada, RecurrenteEntrada, TarjetaEntrada,
+};
 use crate::{p_tablero, pantallas, App, Confirmar, Form, Tema, Ventana};
 use slint::{ComponentHandle, Model, Weak};
 use std::cell::RefCell;
@@ -228,7 +230,45 @@ pub fn actualizar_alertas(ui: &Ventana, est: &Est) {
     }
 }
 
+/// Crea los pagos del mes de las suscripciones y facturas, y avisa. `true` si creó alguno.
+pub fn crear_pagos_recurrentes(ui: &Ventana, est: &Est) -> bool {
+    let r = vistas::crear_pagos_recurrentes(&est.borrow().c, hoy());
+    match r {
+        Ok(v) if v.is_empty() => false,
+        Ok(v) => {
+            let msg = match v.len() {
+                1 => "Se creó 1 pago de tus suscripciones y facturas.".to_string(),
+                n => format!("Se crearon {n} pagos de tus suscripciones y facturas."),
+            };
+            notificaciones::notificar(ui, est, Tipo::Exito, &msg, Some(borrar_creados(v)));
+            true
+        }
+        Err(m) => {
+            notificaciones::error(ui, est, &m);
+            false
+        }
+    }
+}
+
+fn borrar_creados(ids: Vec<i64>) -> Deshacer {
+    Box::new(move |c: &_| {
+        ids.iter()
+            .try_for_each(|id| repo::borrar_gasto(c, *id).map(|_| ()))
+            .map_err(|x| x.to_string())
+    })
+}
+
+/// Cada hora, por si cambió el día o el mes con la app abierta.
+pub fn pasar_el_tiempo(ui: &Ventana, est: &Est) {
+    if crear_pagos_recurrentes(ui, est) {
+        recargar(ui, est);
+    } else {
+        actualizar_alertas(ui, est);
+    }
+}
+
 pub fn recargar(ui: &Ventana, est: &Est) {
+    crear_pagos_recurrentes(ui, est);
     sincronizar_meses(ui, est);
     actualizar_alertas(ui, est);
     let vista = ui.global::<App>().get_vista();
@@ -241,6 +281,7 @@ pub fn recargar(ui: &Ventana, est: &Est) {
             2 => pantallas::movimientos(ui, &mut e),
             3 => pantallas::deudas(ui, &mut e),
             4 => pantallas::tarjetas(ui, &mut e),
+            9 => pantallas::recurrentes(ui, &mut e),
             5 => pantallas::catalogos(ui, &mut e),
             6 => pantallas::datos(ui, &mut e),
             _ => Ok(()),
@@ -252,7 +293,7 @@ pub fn recargar(ui: &Ventana, est: &Est) {
 }
 
 pub fn navegar(ui: &Ventana, est: &Est, vista: i32) {
-    ui.global::<App>().set_vista(vista.clamp(0, 8));
+    ui.global::<App>().set_vista(vista.clamp(0, 9));
     recargar(ui, est);
 }
 
@@ -571,6 +612,94 @@ pub fn abrir_tarjeta(ui: &Ventana, est: &Est, id: Option<i64>) {
     }
 }
 
+pub fn abrir_recurrente(ui: &Ventana, est: &Est, id: Option<i64>) {
+    let r = (|| -> Result<(), String> {
+        let mut e = est.borrow_mut();
+        let r = id
+            .map(|id| repo::recurrente(&e.c, id))
+            .transpose()
+            .map_err(|x| x.to_string())?;
+        let cat = vistas::catalogos(&e.c)?;
+        let mut categorias = vec![None];
+        categorias.extend(cat.categorias.iter().map(|x| x.id));
+        let mut nombres = vec!["Sin categoría".to_string()];
+        nombres.extend(cat.categorias.iter().map(|x| x.nombre.clone()));
+        // Nueva: propone la categoría Servicios, si existe.
+        let categoria = match &r {
+            Some(r) => r.categoria_id,
+            None => cat
+                .categorias
+                .iter()
+                .find(|x| x.nombre == "Servicios")
+                .and_then(|x| x.id),
+        };
+        let desde = r.as_ref().map_or(hoy(), |r| r.desde);
+        let f = ui.global::<Form>();
+        f.set_t1(s(r.as_ref().map(|r| r.nombre.clone()).unwrap_or_default()));
+        f.set_o1(textos(["Suscripción", "Factura o contrato"]));
+        f.set_s1(i32::from(r.as_ref().is_some_and(|r| r.factura)));
+        f.set_t2(s(r
+            .as_ref()
+            .map(|r| monto_campo(r.monto))
+            .unwrap_or_default()));
+        f.set_t3(s(r
+            .as_ref()
+            .and_then(|r| r.dia_pago)
+            .map(|d| d.to_string())
+            .unwrap_or_default()));
+        f.set_t4(s(r.as_ref().map(|r| r.notas.clone()).unwrap_or_default()));
+        f.set_o2(textos(NOMBRES_MES));
+        f.set_s2(desde.1 as i32 - 1);
+        f.set_t6(s(desde.0.to_string()));
+        f.set_o3(textos(nombres));
+        f.set_s3(categorias.iter().position(|x| *x == categoria).unwrap_or(0) as i32);
+        f.set_b1(r.as_ref().is_none_or(|r| r.activa));
+        e.form = Some(Formulario::Recurrente { id, categorias });
+        Ok(())
+    })();
+    match r {
+        Ok(()) => abrir_form(
+            ui,
+            7,
+            if id.is_some() {
+                "Editar suscripción o factura"
+            } else {
+                "Nueva suscripción o factura"
+            },
+            id.is_some(),
+        ),
+        Err(m) => notificaciones::error(ui, est, &m),
+    }
+}
+
+/// Aviso al guardar una suscripción: qué pasó con sus pagos.
+fn texto_cambio(nombre: &str, x: &vistas::CambioRecurrente) -> String {
+    let mut t = format!("Se guardó «{}».", nombre.trim());
+    for (n, uno, varios) in [
+        (x.creados.len(), "Se creó 1 pago.", "Se crearon # pagos."),
+        (
+            x.enlazados.len(),
+            "Se enlazó 1 pago que ya tenías.",
+            "Se enlazaron # pagos que ya tenías.",
+        ),
+        (
+            x.quitados.len(),
+            "Se quitó 1 pago de los meses siguientes.",
+            "Se quitaron # pagos de los meses siguientes.",
+        ),
+    ] {
+        if n > 0 {
+            t.push(' ');
+            t.push_str(&if n == 1 {
+                uno.to_string()
+            } else {
+                varios.replace('#', &n.to_string())
+            });
+        }
+    }
+    t
+}
+
 pub fn abrir_mes(ui: &Ventana, est: &Est) {
     let r = (|| -> Result<String, String> {
         let mut e = est.borrow_mut();
@@ -658,8 +787,8 @@ pub fn abrir_item(ui: &Ventana, est: &Est, tipo: i32, id: i64) {
 /// Guarda el formulario abierto. Devuelve el texto del aviso o el error para el formulario.
 pub fn guardar(ui: &Ventana, est: &Est) {
     let f = ui.global::<Form>();
-    // Cuotas creadas al guardar una deuda: el aviso permite deshacerlas.
-    let mut creadas: Vec<i64> = Vec::new();
+    // Si guardar también creó o cambió pagos, el aviso permite deshacerlo.
+    let mut deshacer: Option<Deshacer> = None;
     let r = (|| -> Result<String, String> {
         let e = est.borrow();
         match e.form.as_ref().ok_or("No hay formulario abierto.")? {
@@ -734,7 +863,9 @@ pub fn guardar(ui: &Ventana, est: &Est) {
                     },
                 )?;
                 let n = nuevas.len();
-                creadas = nuevas;
+                if n > 0 {
+                    deshacer = Some(borrar_creados(nuevas));
+                }
                 Ok(match n {
                     0 => "Deuda guardada.".into(),
                     1 => "Deuda guardada. Se creó 1 cuota.".into(),
@@ -763,6 +894,29 @@ pub fn guardar(ui: &Ventana, est: &Est) {
                     },
                 )?;
                 Ok("Tarjeta guardada.".into())
+            }
+            Formulario::Recurrente { id, categorias } => {
+                let cambio = vistas::guardar_recurrente(
+                    &e.c,
+                    RecurrenteEntrada {
+                        id: *id,
+                        nombre: f.get_t1().to_string(),
+                        factura: f.get_s1() == 1,
+                        monto: f.get_t2().to_string(),
+                        dia_pago: f.get_t3().to_string(),
+                        categoria_id: categorias.get(f.get_s3() as usize).copied().flatten(),
+                        desde_mes: f.get_s2() as u32 + 1,
+                        desde_anio: f.get_t6().to_string(),
+                        activa: f.get_b1(),
+                        notas: f.get_t4().to_string(),
+                    },
+                    hoy(),
+                )?;
+                let msg = texto_cambio(&f.get_t1(), &cambio);
+                deshacer = Some(Box::new(move |c: &_| {
+                    vistas::deshacer_recurrente(c, cambio)
+                }));
+                Ok(msg)
             }
             Formulario::Mes { mes, .. } => {
                 let mut m = mes.clone();
@@ -800,22 +954,7 @@ pub fn guardar(ui: &Ventana, est: &Est) {
     match r {
         Ok(msg) => {
             cerrar_form(ui, est);
-            if creadas.is_empty() {
-                notificaciones::exito(ui, est, &msg);
-            } else {
-                notificaciones::notificar(
-                    ui,
-                    est,
-                    Tipo::Exito,
-                    &msg,
-                    Some(Box::new(move |c: &_| {
-                        creadas
-                            .iter()
-                            .try_for_each(|id| repo::borrar_gasto(c, *id).map(|_| ()))
-                            .map_err(|x| x.to_string())
-                    })),
-                );
-            }
+            notificaciones::notificar(ui, est, Tipo::Exito, &msg, deshacer);
             recargar(ui, est);
         }
         Err(m) => f.set_error(s(m)),
@@ -887,6 +1026,22 @@ pub fn borrar(ui: &Ventana, est: &Est) {
                             "Tarjeta borrada.".into(),
                             Box::new(move |c: &_| vistas::restaurar_tarjeta(c, b).map(|_| ()))
                                 as Deshacer,
+                        ))
+                    }),
+                )
+            }
+            Some(Formulario::Recurrente { id: Some(id), .. }) => {
+                let id = *id;
+                (
+                    format!("¿Borrar «{}»?", f.get_t1()),
+                    "Se quitan sus pagos pendientes de los meses siguientes. Los demás se conservan \
+                     como gastos. Si puede volver, mejor ponla en pausa."
+                        .into(),
+                    Box::new(move |e: &mut Estado| {
+                        let b = vistas::borrar_recurrente(&e.c, id, hoy())?;
+                        Ok((
+                            "Suscripción o factura borrada.".into(),
+                            Box::new(move |c: &_| vistas::deshacer_recurrente(c, b)) as Deshacer,
                         ))
                     }),
                 )

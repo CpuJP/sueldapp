@@ -1,17 +1,18 @@
 import { ScrollView } from "std-widgets.slint";
 import { Tema, Disp } from "tema.slint";
-import { App, Util, TableroD, ResumenD, MesesD, MovsD, DeudasD, TarjetasD, CatsD, DatosD, Form, Confirmar, Aviso } from "estado.slint";
+import { App, Util, TableroD, ResumenD, MesesD, MovsD, DeudasD, TarjetasD, RecurrentesD, CatsD, DatosD, Form, Confirmar, Aviso } from "estado.slint";
 import { Vidrio, Boton, Icono, Iconos } from "componentes.slint";
 import { PantallaTablero } from "pantallas/tablero.slint";
 import { PantallaResumen } from "pantallas/resumen.slint";
 import { PantallaMovimientos } from "pantallas/movimientos.slint";
 import { PantallaDeudas, PantallaTarjetas } from "pantallas/deudas.slint";
 import { PantallaCatalogos, PantallaDatos, PantallaAjustes } from "pantallas/otras.slint";
+import { PantallaRecurrentes } from "pantallas/recurrentes.slint";
 import { PantallaMeses } from "pantallas/meses.slint";
 import { Dialogo, DialogoAlertas, DialogoAnadir, DialogoConfirmar, DialogoModulo } from "dialogos.slint";
 import { Notificaciones } from "notificaciones.slint";
 
-export { Tema, Disp, App, Util, TableroD, ResumenD, MesesD, MovsD, DeudasD, TarjetasD, CatsD, DatosD, Form, Confirmar }
+export { Tema, Disp, App, Util, TableroD, ResumenD, MesesD, MovsD, DeudasD, TarjetasD, RecurrentesD, CatsD, DatosD, Form, Confirmar }
 
 component Fondo inherits Rectangle {
     background: Tema.fondo;
@@ -172,9 +173,9 @@ component ItemMenu inherits Rectangle {
 // Menú lateral: completo o solo con íconos.
 component Menu inherits Vidrio {
     in property <bool> compacto;
-    property <[string]> nombres: ["Tablero", "Resumen", "Meses", "Movimientos", "Deudas", "Tarjetas", "Catálogos", "Importar y exportar", "Ajustes"];
-    property <[string]> iconos: [Iconos.tablero, Iconos.resumen, Iconos.calendario, Iconos.movimientos, Iconos.deudas, Iconos.tarjetas, Iconos.catalogos, Iconos.datos, Iconos.ajustes];
-    property <[int]> vistas: [0, 1, 8, 2, 3, 4, 5, 6, 7];
+    property <[string]> nombres: ["Tablero", "Resumen", "Meses", "Movimientos", "Deudas", "Suscripciones", "Tarjetas", "Catálogos", "Importar y exportar", "Ajustes"];
+    property <[string]> iconos: [Iconos.tablero, Iconos.resumen, Iconos.calendario, Iconos.movimientos, Iconos.deudas, Iconos.recurrentes, Iconos.tarjetas, Iconos.catalogos, Iconos.datos, Iconos.ajustes];
+    property <[int]> vistas: [0, 1, 8, 2, 3, 9, 4, 5, 6, 7];
     callback alternar();
     callback elegido();
     VerticalLayout {
@@ -240,7 +241,7 @@ component Menu inherits Vidrio {
                 for n[i] in root.nombres: ItemMenu {
                     texto: n;
                     icono: root.iconos[i];
-                    atajo: "Alt " + (i + 1);
+                    atajo: "Alt " + mod(i + 1, 10);
                     compacto: root.compacto;
                     actual: App.vista == root.vistas[i];
                     activado => {
@@ -309,7 +310,7 @@ export component Ventana inherits Window {
     default-font-size: 15px;
 
     // Número de vista de cada entrada del menú.
-    property <[int]> vistas: [0, 1, 8, 2, 3, 4, 5, 6, 7];
+    property <[int]> vistas: [0, 1, 8, 2, 3, 9, 4, 5, 6, 7];
 
     // Medidas para toda la interfaz; al cruzar un punto de corte, el Tablero reparte sus filas.
     init => {
@@ -348,6 +349,10 @@ export component Ventana inherits Window {
                 }
                 if e.text >= "1" && e.text <= "9" {
                     App.navegar(root.vistas[e.text.to-float() - 1]);
+                    return accept;
+                }
+                if e.text == "0" {
+                    App.navegar(root.vistas[9]);
                     return accept;
                 }
                 if App.vista == 1 && e.text == Key.LeftArrow {
@@ -394,6 +399,10 @@ export component Ventana inherits Window {
                     height: parent.height;
                 }
                 if App.vista == 4: PantallaTarjetas {
+                    width: parent.width;
+                    height: parent.height;
+                }
+                if App.vista == 9: PantallaRecurrentes {
                     width: parent.width;
                     height: parent.height;
                 }

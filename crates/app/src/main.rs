@@ -56,6 +56,10 @@ fn main() -> Result<(), slint::PlatformError> {
         if let Err(e) = demo::sembrar(&c) {
             eprintln!("No se pudieron crear los datos de demostración: {e}");
         }
+        // Antes de abrir la ventana: así las capturas no muestran el aviso.
+        if let Err(e) = vistas::crear_pagos_recurrentes(&c, hoy()) {
+            eprintln!("No se pudieron crear los pagos de demostración: {e}");
+        }
     }
     if std::env::var_os("SUELDAPP_CAPTURAS").is_some() {
         // take_snapshot solo funciona con el renderizador por software.
@@ -99,7 +103,7 @@ fn main() -> Result<(), slint::PlatformError> {
     reloj.start(
         slint::TimerMode::Repeated,
         std::time::Duration::from_secs(3600),
-        cb!(ui, est, |u, e| acciones::actualizar_alertas(u, e)),
+        cb!(ui, est, |u, e| acciones::pasar_el_tiempo(u, e)),
     );
     ui.run()
 }
@@ -390,6 +394,35 @@ fn conectar(ui: &Ventana, est: &Est) {
     }));
     tt.on_paginar(cb!(ui, est, |u, e, sig| {
         comun::mover_local(&mut e.borrow_mut(), "tarjetas", sig);
+        recargar(u, e);
+    }));
+
+    // Suscripciones y facturas.
+    let rr = ui.global::<RecurrentesD>();
+    rr.on_nueva(con(ui, est, |ui, e| {
+        acciones::abrir_recurrente(ui, e, None)
+    }));
+    rr.on_editar(cb!(ui, est, |u, e, id| acciones::abrir_recurrente(
+        u,
+        e,
+        Some(i64::from(id))
+    )));
+    rr.on_alternar(cb!(ui, est, |u, e, id| {
+        {
+            let mut x = e.borrow_mut();
+            let id = i64::from(id);
+            if !x.abiertas_recurrentes.remove(&id) {
+                x.abiertas_recurrentes.insert(id);
+            }
+        }
+        recargar(u, e);
+    }));
+    rr.on_paginar_pagos(cb!(ui, est, |u, e, id, sig| {
+        comun::mover_cursor(&mut e.borrow_mut(), &format!("recurrente-{id}"), sig);
+        recargar(u, e);
+    }));
+    rr.on_paginar(cb!(ui, est, |u, e, lista, sig| {
+        comun::mover_local(&mut e.borrow_mut(), &format!("recurrentes-{lista}"), sig);
         recargar(u, e);
     }));
 

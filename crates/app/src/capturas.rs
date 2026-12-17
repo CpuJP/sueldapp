@@ -32,6 +32,7 @@ enum Paso {
     /// Formularios en la ventana más pequeña.
     DialogoMovil,
     DialogoDeuda,
+    DialogoRecurrente,
     PruebaCasillas,
     AlertasMovil,
     PruebaMenu,
@@ -63,6 +64,7 @@ pub fn iniciar(ui: &Ventana, est: &Est, carpeta: PathBuf) {
         (8, "meses"),
         (2, "movimientos"),
         (3, "deudas"),
+        (9, "suscripciones"),
         (4, "tarjetas"),
         (5, "catalogos"),
         (6, "datos"),
@@ -123,6 +125,7 @@ pub fn iniciar(ui: &Ventana, est: &Est, carpeta: PathBuf) {
         Paso::DialogoMovil,
         Paso::AlertasMovil,
         Paso::DialogoDeuda,
+        Paso::DialogoRecurrente,
         Paso::PruebaCasillas,
     ]);
     pasos.push(Paso::Cerrar);
@@ -267,6 +270,17 @@ pub fn iniciar(ui: &Ventana, est: &Est, carpeta: PathBuf) {
                     f.set_s2(11);
                     f.set_t7("2,1".into());
                     *pendiente.borrow_mut() = Some("dialogo-deuda".to_string());
+                }
+                Some(Paso::DialogoRecurrente) => {
+                    tamano(&ui, 1280., 840.);
+                    navegar(&ui, &est, 9);
+                    crate::acciones::abrir_recurrente(&ui, &est, None);
+                    let f = ui.global::<Form>();
+                    f.set_t1("Plan móvil".into());
+                    f.set_s1(1);
+                    f.set_t2("45.000".into());
+                    f.set_t3("5".into());
+                    *pendiente.borrow_mut() = Some("dialogo-suscripcion".to_string());
                 }
                 Some(Paso::PruebaCasillas) => {
                     if let Err(e) = probar_casillas(&ui, &est) {
@@ -766,6 +780,44 @@ fn mes_reabierto(ui: &Ventana, est: &Est) -> Result<(), String> {
     Ok(())
 }
 
+/// Crea una suscripción desde el formulario: aparece con sus dos pagos y deshacer la quita.
+fn prueba_recurrente(ui: &Ventana, est: &Est) -> Result<(), String> {
+    use crate::RecurrentesD;
+    let contar = || {
+        sueldapp_almacen::repo::todos_gastos(&est.borrow().c)
+            .map(|v| v.len())
+            .map_err(|e| e.to_string())
+    };
+    navegar(ui, est, 9);
+    let g = ui.global::<RecurrentesD>();
+    let (pagos, activas) = (contar()?, g.get_num_activas());
+    g.invoke_nueva();
+    let f = ui.global::<Form>();
+    f.set_t1("Prueba de suscripción".into());
+    f.set_t2("16.900".into());
+    f.set_t3("5".into());
+    f.invoke_guardar();
+    if f.get_tipo() != 0 {
+        return Err(format!("no guardó la suscripción: {}", f.get_error()));
+    }
+    if g.get_num_activas() != activas + 1 || contar()? != pagos + 2 {
+        return Err("la suscripción no creó sus dos pagos".into());
+    }
+    let aviso = est
+        .borrow()
+        .avisos
+        .iter()
+        // Tras el aviso de guardar puede llegar el de pagos cercanos.
+        .rfind(|a| a.deshacer)
+        .map(|a| a.id)
+        .ok_or("sin aviso")?;
+    ui.global::<App>().invoke_deshacer(aviso);
+    if g.get_num_activas() != activas || contar()? != pagos {
+        return Err("deshacer no quitó la suscripción".into());
+    }
+    Ok(())
+}
+
 /// Acciona los mismos callbacks que los botones y comprueba el efecto en la base.
 fn prueba_de_humo(ui: &Ventana, est: &Est) -> Result<(), String> {
     use crate::{Confirmar, ResumenD};
@@ -775,6 +827,7 @@ fn prueba_de_humo(ui: &Ventana, est: &Est) -> Result<(), String> {
             .map_err(|e| e.to_string())
     };
     prueba_configuracion(ui, est)?;
+    prueba_recurrente(ui, est)?;
     let antes = contar(est)?;
     // Pagar una alerta la quita de la lista, y deshacer la devuelve.
     let alertas = ui.global::<App>().get_alertas();

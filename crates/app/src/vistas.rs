@@ -1,18 +1,19 @@
 //! Vistas: datos ya calculados y formateados que muestra la interfaz. Todo el dinero sale del
 //! núcleo como `Monto {valor, texto}`: la interfaz nunca calcula ni formatea dinero.
 
+use crate::estado::{clave, de_clave};
 use std::collections::{HashMap, HashSet};
 use sueldapp_almacen::repo::{self, Catalogo, MesCompleto};
 use sueldapp_almacen::Connection;
 use sueldapp_dominio::calculos::{
-    estado_espera_pago, estado_mes, saldo_deuda, saldo_tarjeta, situacion_mes, sumar, totales_mes,
-    Cuota, EstadoMes, ResumenEstados, SituacionMes, TotalesMes,
+    costo_mensual, estado_espera_pago, estado_mes, saldo_deuda, saldo_tarjeta, situacion_mes,
+    sumar, totales_mes, Cuota, EstadoMes, ResumenEstados, SituacionMes, TotalesMes,
 };
-use sueldapp_dominio::formato::{dias_entre, formatear, leer_monto};
+use sueldapp_dominio::formato::{dias_entre, formatear, formatear_fecha, leer_monto};
 use sueldapp_dominio::paginacion::{paginar, Direccion};
-use sueldapp_dominio::texto::contiene;
+use sueldapp_dominio::texto::{contiene, normalizar};
 use sueldapp_dominio::{
-    Decimal, Deuda, Estado, Gasto, Ingreso, Item, Mes, Periodo, Tarjeta, NOMBRES_MES,
+    Decimal, Deuda, Estado, Gasto, Ingreso, Item, Mes, Periodo, Recurrente, Tarjeta, NOMBRES_MES,
 };
 
 type R<T> = Result<T, String>;
@@ -540,6 +541,7 @@ pub struct Filtro {
     pub categoria_id: Option<i64>,
     pub deuda_id: Option<i64>,
     pub tarjeta_id: Option<i64>,
+    pub recurrente_id: Option<i64>,
     /// `"pagados"` o `"pendientes"`.
     pub pago: Option<String>,
     /// Cursor devuelto por la página anterior (`cursor_siguiente` o `cursor_anterior`).
@@ -603,6 +605,9 @@ pub fn buscar_gastos(c: &Connection, filtro: Filtro) -> R<Busqueda> {
                     .is_none_or(|x| Some(x) == g.categoria_id)
                 && filtro.deuda_id.is_none_or(|x| Some(x) == g.deuda_id)
                 && filtro.tarjeta_id.is_none_or(|x| Some(x) == g.tarjeta_id)
+                && filtro
+                    .recurrente_id
+                    .is_none_or(|x| Some(x) == g.recurrente_id)
                 && match filtro.pago.as_deref() {
                     Some("pagados") => ctx.pagado(g.estado_id),
                     Some("pendientes") => !ctx.pagado(g.estado_id),
@@ -695,6 +700,7 @@ pub fn guardar_gasto(c: &Connection, gasto: GastoEntrada) -> R<GastoVista> {
         nota: gasto.nota,
         fuera_de_bloque: gasto.fuera_de_bloque,
         orden: previo.as_ref().map(|p| p.orden).unwrap_or(i64::MAX / 2),
+        recurrente_id: previo.as_ref().and_then(|p| p.recurrente_id),
         origen: previo.and_then(|p| p.origen),
         fecha_pago: sueldapp_dominio::formato::leer_fecha(&gasto.fecha_pago).map_err(e)?,
     };
@@ -883,6 +889,19 @@ pub fn guardar_deuda(c: &Connection, deuda: DeudaEntrada) -> R<(Deuda, Vec<i64>)
     Ok((d, creadas))
 }
 
+/// Estado con el que nacen los pagos que crea la app.
+fn estado_pendiente(c: &Connection, ctx: &Contexto) -> R<i64> {
+    repo::id_estado(c, "Pendiente")
+        .ok()
+        .or_else(|| {
+            ctx.estados
+                .iter()
+                .find(|x| !x.cuenta_pagado)
+                .and_then(|x| x.id)
+        })
+        .ok_or_else(|| "No hay un estado de pago pendiente. Revísalo en Catálogos.".into())
+}
+
 /// Cuotas que faltan entre la primera y la última: una por mes, sin tocar los meses que ya tienen
 /// una cuota de esta deuda. El monto sale del plan o, sin total, de la cuota ya registrada.
 fn crear_cuotas(c: &Connection, d: &Deuda) -> R<Vec<i64>> {
@@ -898,15 +917,7 @@ fn crear_cuotas(c: &Connection, d: &Deuda) -> R<Vec<i64>> {
     let ocupados: HashSet<Periodo> = propias.iter().map(|g| ctx.periodo(g.mes_id)).collect();
     let plan = d.plan();
     let modelo = propias.first();
-    let estado = repo::id_estado(c, "Pendiente")
-        .ok()
-        .or_else(|| {
-            ctx.estados
-                .iter()
-                .find(|x| !x.cuenta_pagado)
-                .and_then(|x| x.id)
-        })
-        .ok_or("No hay un estado de pago pendiente. Revísalo en Catálogos.")?;
+    let estado = estado_pendiente(c, &ctx)?;
     let mut creadas = Vec::new();
     for k in 0..n {
         let i = a * 12 + m as i32 - 1 + k as i32;
@@ -938,6 +949,7 @@ fn crear_cuotas(c: &Connection, d: &Deuda) -> R<Vec<i64>> {
                 orden: i64::MAX / 2,
                 origen: None,
                 fecha_pago: None,
+                recurrente_id: None,
             },
         )
         .map_err(e)?;
@@ -1001,6 +1013,346 @@ pub fn borrar_deuda(c: &Connection, id: i64) -> R<Borrado<Deuda>> {
 
 pub fn restaurar_deuda(c: &Connection, borrado: Borrado<Deuda>) -> R<Deuda> {
     repo::restaurar_deuda(c, &borrado.registro, &borrado.vinculados).map_err(e)
+}
+
+// ---------- Suscripciones y facturas ----------
+
+pub struct RecurrenteVista {
+    pub recurrente: Recurrente,
+    pub monto_texto: String,
+    /// Fecha (o mes) del pago pendiente más antiguo.
+    pub por_pagar: Option<String>,
+    pub total_pagado: Monto,
+    pub pagos: usize,
+}
+
+pub fn listar_recurrentes(c: &Connection) -> R<Vec<RecurrenteVista>> {
+    let ctx = Contexto::cargar(c)?;
+    let gastos = repo::todos_gastos(c).map_err(e)?;
+    Ok(repo::listar_recurrentes(c)
+        .map_err(e)?
+        .into_iter()
+        .map(|r| {
+            let pagos: Vec<&Gasto> = gastos
+                .iter()
+                .filter(|g| g.recurrente_id.is_some() && g.recurrente_id == r.id)
+                .collect();
+            RecurrenteVista {
+                monto_texto: formatear(r.monto),
+                por_pagar: pagos
+                    .iter()
+                    .filter(|g| ctx.espera_pago(g.estado_id))
+                    .min_by_key(|g| ctx.periodo(g.mes_id))
+                    .map(|g| match &g.fecha_pago {
+                        Some(f) => formatear_fecha(f),
+                        None => nombre_periodo(ctx.periodo(g.mes_id)),
+                    }),
+                total_pagado: monto(
+                    pagos
+                        .iter()
+                        .filter(|g| ctx.pagado(g.estado_id))
+                        .map(|g| g.monto)
+                        .sum(),
+                ),
+                pagos: pagos.len(),
+                recurrente: r,
+            }
+        })
+        .collect())
+}
+
+/// Lo que cuestan las activas: al mes, al año, y cuánto es de suscripciones y de facturas.
+pub fn cifras_recurrentes(lista: &[RecurrenteVista]) -> Vec<(String, String, String, bool)> {
+    let activas = || lista.iter().map(|v| &v.recurrente).filter(|r| r.activa);
+    let total = costo_mensual(activas());
+    let grupo = |factura: bool| {
+        let n = activas().filter(|r| r.factura == factura).count();
+        (
+            formatear(costo_mensual(activas().filter(|r| r.factura == factura))),
+            format!("{n} {}", if n == 1 { "activa" } else { "activas" }),
+        )
+    };
+    let (suscripciones, facturas) = (grupo(false), grupo(true));
+    vec![
+        ("Al mes".into(), formatear(total), String::new(), false),
+        (
+            "Al año".into(),
+            formatear(total * Decimal::from(12)),
+            "Si nada cambia".into(),
+            false,
+        ),
+        (
+            "Suscripciones al mes".into(),
+            suscripciones.0,
+            suscripciones.1,
+            false,
+        ),
+        ("Facturas al mes".into(), facturas.0, facturas.1, false),
+    ]
+}
+
+pub struct RecurrenteEntrada {
+    pub id: Option<i64>,
+    pub nombre: String,
+    pub factura: bool,
+    pub monto: String,
+    /// Tal como lo escribió el usuario; vacío si no tiene.
+    pub dia_pago: String,
+    pub categoria_id: Option<i64>,
+    pub desde_mes: u32,
+    pub desde_anio: String,
+    pub activa: bool,
+    pub notas: String,
+}
+
+/// Lo que cambió al guardar o borrar una suscripción, para poder deshacerlo entero.
+pub struct CambioRecurrente {
+    id: i64,
+    /// Cómo estaba; `None` si es nueva.
+    previa: Option<Recurrente>,
+    /// Si se borró, los pagos que tenía enlazados.
+    borrada: Option<Vec<i64>>,
+    pub creados: Vec<i64>,
+    /// Pagos que ya existían y se enlazaron, como estaban.
+    pub enlazados: Vec<Gasto>,
+    cambiados: Vec<Gasto>,
+    pub quitados: Vec<Gasto>,
+}
+
+/// Guarda la suscripción, pone al día sus pagos pendientes y crea los que falten. `hoy`: mes actual.
+pub fn guardar_recurrente(
+    c: &Connection,
+    r: RecurrenteEntrada,
+    hoy: Periodo,
+) -> R<CambioRecurrente> {
+    let tx = c.unchecked_transaction().map_err(e)?;
+    let previa =
+        r.id.map(|id| repo::recurrente(&tx, id))
+            .transpose()
+            .map_err(e)?;
+    let desde = (
+        r.desde_anio
+            .trim()
+            .parse()
+            .map_err(|_| "El año debe ser un número de 4 cifras.")?,
+        r.desde_mes,
+    );
+    let generado = match &previa {
+        Some(p) if p.desde == desde => match (p.activa, r.activa) {
+            // Al reanudar no se cobran los meses en pausa.
+            (false, true) => p.generado.max(Some(de_clave(clave(hoy) - 1))),
+            // En pausa se quitan los pagos de los meses siguientes: al reanudar vuelven a crearse.
+            (_, false) => p.generado.map(|g| g.min(hoy)),
+            _ => p.generado,
+        },
+        _ => None,
+    };
+    let nueva = repo::guardar_recurrente(
+        &tx,
+        &Recurrente {
+            id: r.id,
+            nombre: r.nombre.trim().to_string(),
+            factura: r.factura,
+            monto: leer_monto(&r.monto).map_err(e)?,
+            dia_pago: match r.dia_pago.trim() {
+                "" => None,
+                t => Some(
+                    t.parse()
+                        .map_err(|_| "El día debe ser un número entre 1 y 31.")?,
+                ),
+            },
+            categoria_id: r.categoria_id,
+            desde,
+            activa: r.activa,
+            notas: r.notas,
+            generado,
+        },
+    )
+    .map_err(e)?;
+    let mut cambio = CambioRecurrente {
+        id: nueva.id.unwrap_or_default(),
+        previa,
+        borrada: None,
+        creados: Vec::new(),
+        enlazados: Vec::new(),
+        cambiados: Vec::new(),
+        quitados: Vec::new(),
+    };
+    if !nueva.activa {
+        cambio.quitados = quitar_pagos_futuros(&tx, cambio.id, hoy)?;
+    }
+    if let Some(p) = &cambio.previa {
+        cambio.cambiados = actualizar_pendientes(&tx, p, &nueva, hoy)?;
+    }
+    let (creados, enlazados) = crear_pagos(&tx, &nueva, hoy)?;
+    cambio.creados = creados;
+    cambio.enlazados = enlazados;
+    tx.commit().map_err(e)?;
+    Ok(cambio)
+}
+
+/// Pagos sin pagar de una suscripción desde el mes `desde`.
+fn pendientes_de(c: &Connection, ctx: &Contexto, id: i64, desde: Periodo) -> R<Vec<Gasto>> {
+    Ok(repo::todos_gastos(c)
+        .map_err(e)?
+        .into_iter()
+        .filter(|g| {
+            g.recurrente_id == Some(id)
+                && ctx.espera_pago(g.estado_id)
+                && ctx.periodo(g.mes_id) >= desde
+        })
+        .collect())
+}
+
+fn quitar_pagos_futuros(c: &Connection, id: i64, hoy: Periodo) -> R<Vec<Gasto>> {
+    let ctx = Contexto::cargar(c)?;
+    let v = pendientes_de(c, &ctx, id, de_clave(clave(hoy) + 1))?;
+    for g in &v {
+        repo::borrar_gasto(c, g.id.unwrap_or_default()).map_err(e)?;
+    }
+    Ok(v)
+}
+
+/// Lleva los datos nuevos a los pagos pendientes desde este mes, salvo lo que la persona cambió a
+/// mano en cada pago. Devuelve los que cambiaron, como estaban.
+fn actualizar_pendientes(
+    c: &Connection,
+    antes: &Recurrente,
+    ahora: &Recurrente,
+    hoy: Periodo,
+) -> R<Vec<Gasto>> {
+    let ctx = Contexto::cargar(c)?;
+    let mut cambiados = Vec::new();
+    for g in pendientes_de(c, &ctx, ahora.id.unwrap_or_default(), hoy)? {
+        let periodo = ctx.periodo(g.mes_id);
+        let mut n = g.clone();
+        if g.concepto == antes.nombre {
+            n.concepto = ahora.nombre.clone();
+        }
+        if g.monto == antes.monto && antes.monto != ahora.monto {
+            n.monto = ahora.monto;
+            n.desglose = None;
+        }
+        if g.categoria_id == antes.categoria_id {
+            n.categoria_id = ahora.categoria_id;
+        }
+        if g.fecha_pago == antes.fecha_pago(periodo) {
+            n.fecha_pago = ahora.fecha_pago(periodo);
+        }
+        if n != g {
+            repo::guardar_gasto(c, &n).map_err(e)?;
+            cambiados.push(g);
+        }
+    }
+    Ok(cambiados)
+}
+
+/// Crea el pago de cada mes que falte, hasta el mes siguiente a `hoy` (así las alertas avisan
+/// antes de que cambie el mes). Si en el mes ya hay un gasto con ese nombre, lo enlaza en vez de
+/// repetirlo. Devuelve los ids creados y los gastos enlazados, como estaban.
+fn crear_pagos(c: &Connection, r: &Recurrente, hoy: Periodo) -> R<(Vec<i64>, Vec<Gasto>)> {
+    let (mut creados, mut enlazados) = (Vec::new(), Vec::new());
+    let desde = clave(r.desde).max(r.generado.map_or(i32::MIN, |g| clave(g) + 1));
+    let hasta = clave(hoy) + 1;
+    if !r.activa || desde > hasta {
+        return Ok((creados, enlazados));
+    }
+    let ctx = Contexto::cargar(c)?;
+    let estado = estado_pendiente(c, &ctx)?;
+    for periodo in (desde..=hasta).map(de_clave) {
+        let mes = mes_id(c, periodo.0, periodo.1)?;
+        let gastos = repo::gastos_de_mes(c, mes).map_err(e)?;
+        if gastos.iter().any(|g| g.recurrente_id == r.id) {
+            continue;
+        }
+        let igual = gastos.into_iter().find(|g| {
+            g.recurrente_id.is_none()
+                && g.deuda_id.is_none()
+                && !g.fuera_de_bloque
+                && normalizar(g.concepto.trim()) == normalizar(&r.nombre)
+        });
+        if let Some(g) = igual {
+            let mut n = g.clone();
+            n.recurrente_id = r.id;
+            repo::guardar_gasto(c, &n).map_err(e)?;
+            enlazados.push(g);
+            continue;
+        }
+        let g = repo::guardar_gasto(
+            c,
+            &Gasto {
+                id: None,
+                mes_id: mes,
+                concepto: r.nombre.clone(),
+                monto: r.monto,
+                estado_id: estado,
+                categoria_id: r.categoria_id,
+                deuda_id: None,
+                tarjeta_id: None,
+                desglose: None,
+                nota: String::new(),
+                fuera_de_bloque: false,
+                orden: i64::MAX / 2,
+                origen: None,
+                fecha_pago: r.fecha_pago(periodo),
+                recurrente_id: r.id,
+            },
+        )
+        .map_err(e)?;
+        creados.extend(g.id);
+    }
+    let mut r = r.clone();
+    r.generado = Some(de_clave(hasta));
+    repo::guardar_recurrente(c, &r).map_err(e)?;
+    Ok((creados, enlazados))
+}
+
+/// Crea los pagos que falten de todas las suscripciones activas. Devuelve los ids creados.
+pub fn crear_pagos_recurrentes(c: &Connection, hoy: Periodo) -> R<Vec<i64>> {
+    let tx = c.unchecked_transaction().map_err(e)?;
+    let mut creados = Vec::new();
+    for r in repo::listar_recurrentes(&tx).map_err(e)? {
+        creados.extend(crear_pagos(&tx, &r, hoy)?.0);
+    }
+    tx.commit().map_err(e)?;
+    Ok(creados)
+}
+
+/// Borra la suscripción y sus pagos pendientes de los meses siguientes; los demás quedan como gastos.
+pub fn borrar_recurrente(c: &Connection, id: i64, hoy: Periodo) -> R<CambioRecurrente> {
+    let tx = c.unchecked_transaction().map_err(e)?;
+    let quitados = quitar_pagos_futuros(&tx, id, hoy)?;
+    let (previa, pagos) = repo::borrar_recurrente(&tx, id).map_err(e)?;
+    tx.commit().map_err(e)?;
+    Ok(CambioRecurrente {
+        id,
+        previa: Some(previa),
+        borrada: Some(pagos),
+        creados: Vec::new(),
+        enlazados: Vec::new(),
+        cambiados: Vec::new(),
+        quitados,
+    })
+}
+
+pub fn deshacer_recurrente(c: &Connection, x: CambioRecurrente) -> R<()> {
+    let tx = c.unchecked_transaction().map_err(e)?;
+    for id in &x.creados {
+        repo::borrar_gasto(&tx, *id).map_err(e)?;
+    }
+    match (&x.previa, &x.borrada) {
+        (Some(p), Some(pagos)) => repo::restaurar_recurrente(&tx, p, pagos).map(|_| ()),
+        (Some(p), None) => repo::guardar_recurrente(&tx, p).map(|_| ()),
+        (None, _) => repo::borrar_recurrente(&tx, x.id).map(|_| ()),
+    }
+    .map_err(e)?;
+    for g in &x.quitados {
+        repo::restaurar_gasto(&tx, g).map_err(e)?;
+    }
+    for g in x.enlazados.iter().chain(&x.cambiados) {
+        repo::guardar_gasto(&tx, g).map_err(e)?;
+    }
+    tx.commit().map_err(e)
 }
 
 // ---------- Tarjetas ----------
@@ -1737,5 +2089,181 @@ mod tests {
         assert_eq!(t.meses.len(), 1);
         assert_eq!(t.kpis.gasto.texto, "$ 250.000,00");
         assert_eq!(t.deuda_pendiente.texto, "$ 750.000,00");
+    }
+
+    fn entrada(id: Option<i64>, monto: &str) -> RecurrenteEntrada {
+        RecurrenteEntrada {
+            id,
+            nombre: "Música en línea".into(),
+            factura: false,
+            monto: monto.into(),
+            dia_pago: "31".into(),
+            categoria_id: None,
+            desde_mes: 11,
+            desde_anio: "2026".into(),
+            activa: true,
+            notas: String::new(),
+        }
+    }
+
+    /// Todo lo que una suscripción puede cambiar, para comprobar que deshacer lo deja igual.
+    fn foto(c: &Connection) -> (Vec<Recurrente>, Vec<Gasto>) {
+        let mut g = repo::todos_gastos(c).unwrap();
+        g.sort_by_key(|g| g.id);
+        (repo::listar_recurrentes(c).unwrap(), g)
+    }
+
+    #[test]
+    fn una_suscripcion_crea_el_pago_de_cada_mes() {
+        let c = abrir_memoria().unwrap();
+        // Ya anotado a mano (sin tildes ni mayúsculas iguales): se enlaza, no se repite.
+        let a_mano = gasto(&c, "musica en linea", "15.000", 11, None).gasto;
+        let antes = foto(&c);
+        let x = guardar_recurrente(&c, entrada(None, "16.900"), (2026, 12)).unwrap();
+        assert_eq!((x.creados.len(), x.enlazados.len()), (2, 1));
+        let pago = |id: i64| repo::gasto(&c, id).unwrap();
+        assert_eq!(pago(a_mano.id.unwrap()).recurrente_id, Some(x.id));
+        assert_eq!(pago(a_mano.id.unwrap()).monto, Decimal::from(15_000));
+        let enero = pago(x.creados[1]);
+        assert_eq!(enero.fecha_pago.as_deref(), Some("2027-01-31"));
+        assert_eq!(repo::mes(&c, enero.mes_id).unwrap().anio, 2027);
+        assert_eq!(enero.monto, Decimal::from(16_900));
+
+        // El mismo mes no repite nada; un pago borrado no vuelve; cada mes nuevo crea uno.
+        borrar_gasto(&c, x.creados[1]).unwrap();
+        assert!(crear_pagos_recurrentes(&c, (2026, 12)).unwrap().is_empty());
+        let febrero = crear_pagos_recurrentes(&c, (2027, 1)).unwrap();
+        assert_eq!(febrero.len(), 1);
+        assert_eq!(pago(febrero[0]).fecha_pago.as_deref(), Some("2027-02-28"));
+        // Varios meses sin abrir la app: se ponen al día.
+        assert_eq!(crear_pagos_recurrentes(&c, (2027, 4)).unwrap().len(), 3);
+
+        // Deshacer la creación deja todo como estaba.
+        let c = abrir_memoria().unwrap();
+        gasto(&c, "musica en linea", "15.000", 11, None);
+        let x = guardar_recurrente(&c, entrada(None, "16.900"), (2026, 12)).unwrap();
+        deshacer_recurrente(&c, x).unwrap();
+        assert_eq!(foto(&c), antes);
+    }
+
+    #[test]
+    fn editar_una_suscripcion_respeta_lo_pagado_y_lo_cambiado_a_mano() {
+        let c = abrir_memoria().unwrap();
+        let x = guardar_recurrente(&c, entrada(None, "16.900"), (2026, 12)).unwrap();
+        let (id, pagos) = (x.id, x.creados);
+        let pago = |i: usize| repo::gasto(&c, pagos[i]).unwrap();
+        let mut diciembre = pago(1);
+        diciembre.monto = Decimal::from(20_000);
+        repo::guardar_gasto(&c, &diciembre).unwrap();
+
+        let antes = foto(&c);
+        let mut nueva = entrada(Some(id), "18.900");
+        nueva.dia_pago = "5".into();
+        let x = guardar_recurrente(&c, nueva, (2026, 12)).unwrap();
+        // Noviembre ya pasó: no cambia. Diciembre conserva su monto, pero toma la fecha nueva.
+        assert_eq!(pago(0).monto, Decimal::from(16_900));
+        assert_eq!(pago(1).monto, Decimal::from(20_000));
+        assert_eq!(pago(1).fecha_pago.as_deref(), Some("2026-12-05"));
+        assert_eq!(pago(2).monto, Decimal::from(18_900));
+        assert!(x.creados.is_empty());
+        deshacer_recurrente(&c, x).unwrap();
+        assert_eq!(foto(&c), antes);
+
+        // Editar un pago desde su formulario no lo desenlaza.
+        let g = pago(1);
+        guardar_gasto(
+            &c,
+            GastoEntrada {
+                id: g.id,
+                anio: 2026,
+                mes: 12,
+                concepto: g.concepto,
+                monto: "21.000".into(),
+                estado_id: g.estado_id,
+                categoria_id: None,
+                deuda_id: None,
+                tarjeta_id: None,
+                nota: String::new(),
+                fuera_de_bloque: false,
+                fecha_pago: String::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(pago(1).recurrente_id, Some(id));
+    }
+
+    #[test]
+    fn pausar_reanudar_y_borrar_una_suscripcion() {
+        let c = abrir_memoria().unwrap();
+        let id = guardar_recurrente(&c, entrada(None, "16.900"), (2026, 12))
+            .unwrap()
+            .id;
+        let antes = foto(&c);
+        let pausa = || RecurrenteEntrada {
+            activa: false,
+            ..entrada(Some(id), "16.900")
+        };
+        // En pausa se quita el pago de enero y no se crean más.
+        let x = guardar_recurrente(&c, pausa(), (2026, 12)).unwrap();
+        assert_eq!(x.quitados.len(), 1);
+        assert!(crear_pagos_recurrentes(&c, (2027, 3)).unwrap().is_empty());
+        deshacer_recurrente(&c, x).unwrap();
+        assert_eq!(foto(&c), antes);
+
+        // Al reanudar en marzo no se cobran enero ni febrero.
+        guardar_recurrente(&c, pausa(), (2026, 12)).unwrap();
+        let x = guardar_recurrente(&c, entrada(Some(id), "16.900"), (2027, 3)).unwrap();
+        let ctx = Contexto::cargar(&c).unwrap();
+        let meses: Vec<Periodo> = x
+            .creados
+            .iter()
+            .map(|id| ctx.periodo(repo::gasto(&c, *id).unwrap().mes_id))
+            .collect();
+        assert_eq!(meses, [(2027, 3), (2027, 4)]);
+
+        // Pausar y reanudar el mismo mes recupera el pago siguiente.
+        guardar_recurrente(&c, pausa(), (2027, 3)).unwrap();
+        let x = guardar_recurrente(&c, entrada(Some(id), "16.900"), (2027, 3)).unwrap();
+        assert_eq!(x.creados.len(), 1);
+
+        // Las cifras solo cuentan las activas.
+        let v = listar_recurrentes(&c).unwrap();
+        assert_eq!(v[0].por_pagar.as_deref(), Some("30/11/2026"));
+        let cifras = cifras_recurrentes(&v);
+        assert_eq!(cifras[0].1, "$ 16.900,00");
+        assert_eq!(cifras[1].1, "$ 202.800,00");
+        assert_eq!(cifras[2].2, "1 activa");
+        assert_eq!(cifras[3].1, "$ 0,00");
+
+        // Borrar conserva los pagos hasta este mes; deshacer devuelve todo.
+        let antes = foto(&c);
+        let x = borrar_recurrente(&c, id, (2027, 3)).unwrap();
+        assert_eq!(x.quitados.len(), 1);
+        assert_eq!(repo::todos_gastos(&c).unwrap().len(), 3);
+        deshacer_recurrente(&c, x).unwrap();
+        assert_eq!(foto(&c), antes);
+    }
+
+    #[test]
+    fn suscripcion_con_datos_invalidos_no_guarda_nada() {
+        let c = abrir_memoria().unwrap();
+        for mala in [
+            RecurrenteEntrada {
+                nombre: " ".into(),
+                ..entrada(None, "1")
+            },
+            entrada(None, "abc"),
+            RecurrenteEntrada {
+                dia_pago: "32".into(),
+                ..entrada(None, "1")
+            },
+            RecurrenteEntrada {
+                desde_anio: "26".into(),
+                ..entrada(None, "1")
+            },
+        ] {
+            assert!(guardar_recurrente(&c, mala, (2026, 12)).is_err());
+        }
+        assert!(foto(&c).0.is_empty() && foto(&c).1.is_empty());
     }
 }

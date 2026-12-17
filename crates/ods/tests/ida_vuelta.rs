@@ -3,7 +3,7 @@
 use std::io::Cursor;
 use std::str::FromStr;
 use sueldapp_almacen::repo;
-use sueldapp_dominio::{Decimal, Deuda, Gasto, Ingreso, Mes, Tarjeta};
+use sueldapp_dominio::{Decimal, Deuda, Gasto, Ingreso, Mes, Recurrente, Tarjeta};
 use sueldapp_ods::escritura::{escribir_ods, tablas};
 use sueldapp_ods::importar::importar_bytes;
 
@@ -57,6 +57,23 @@ fn base_con_datos() -> sueldapp_almacen::Connection {
     )
     .unwrap()
     .id;
+    let plan = repo::guardar_recurrente(
+        &c,
+        &Recurrente {
+            id: None,
+            nombre: "Plan móvil".into(),
+            factura: true,
+            monto: d("45000.5"),
+            dia_pago: Some(5),
+            categoria_id: Some(3),
+            desde: (2026, 10),
+            activa: false,
+            notas: "línea".into(),
+            generado: Some((2026, 11)),
+        },
+    )
+    .unwrap()
+    .id;
     for (i, (concepto, monto, estado)) in [
         ("Cuota 1 - Portátil", "350000.84", 1),
         ("Internet", "12500", 2),
@@ -82,6 +99,7 @@ fn base_con_datos() -> sueldapp_almacen::Connection {
                 orden: i as i64,
                 origen: None,
                 fecha_pago: (i == 0).then(|| "2026-11-23".to_string()),
+                recurrente_id: if i == 1 { plan } else { None },
             },
         )
         .unwrap();
@@ -134,6 +152,11 @@ fn exportar_e_importar_conserva_todo() {
         repo::listar_deudas(&nueva).unwrap(),
         repo::listar_deudas(&original).unwrap()
     );
+    assert_eq!(repo::listar_recurrentes(&original).unwrap().len(), 1);
+    assert_eq!(
+        repo::listar_recurrentes(&nueva).unwrap(),
+        repo::listar_recurrentes(&original).unwrap()
+    );
     assert_eq!(
         repo::listar_tarjetas(&nueva).unwrap(),
         repo::listar_tarjetas(&original).unwrap()
@@ -146,6 +169,31 @@ fn exportar_e_importar_conserva_todo() {
         repo::listar_meses(&nueva).unwrap(),
         repo::listar_meses(&original).unwrap()
     );
+}
+
+/// Una exportación de la 0.6.0 no trae la hoja de suscripciones ni su columna en Gastos.
+#[test]
+fn restaura_una_exportacion_sin_suscripciones() {
+    let original = base_con_datos();
+    let mut t = tablas(&original).unwrap();
+    t.retain(|x| x.nombre != "Recurrentes");
+    let g = t.iter_mut().find(|x| x.nombre == "Gastos").unwrap();
+    let i = g
+        .encabezados
+        .iter()
+        .position(|e| *e == "recurrente_id")
+        .unwrap();
+    g.encabezados.remove(i);
+    for f in &mut g.filas {
+        f.remove(i);
+    }
+    let mut bytes = Cursor::new(Vec::new());
+    escribir_ods(&t, &mut bytes).unwrap();
+    let mut nueva = sueldapp_almacen::abrir_memoria().unwrap();
+    let inf = importar_bytes(&mut nueva, "export.ods", bytes.get_ref(), false).unwrap();
+    assert!(inf.ok, "{}", inf.resumen());
+    assert!(repo::listar_recurrentes(&nueva).unwrap().is_empty());
+    assert_eq!(repo::todos_gastos(&nueva).unwrap().len(), 3);
 }
 
 #[test]

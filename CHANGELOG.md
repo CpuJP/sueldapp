@@ -6,6 +6,15 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Sin publicar]
 
+### Añadido
+
+- Sección **Suscripciones y facturas**: se anotan una vez y la app crea sola el pago de cada mes, con su fecha, categoría y alertas. Muestra cuánto suman al mes y al año.
+- Los gastos ya anotados con el mismo nombre se enlazan en vez de repetirse; se puede poner en pausa, reanudar, borrar y deshacer.
+
+### Cambiado
+
+- El menú tiene una sección más: Tarjetas, Catálogos e Importar y exportar pasan a Alt + 7, 8 y 9, y Ajustes a Alt + 0.
+
 ## [0.6.0] - 2026-11-17
 
 **Mejor control de deudas:** cada deuda puede tener su plan completo de pagos. Indica el número

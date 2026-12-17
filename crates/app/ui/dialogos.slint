@@ -431,6 +431,91 @@ export component Dialogo inherits Rectangle {
                         }
                     }
                 }
+                // 7: suscripción o factura
+                if Form.tipo == 7: VerticalLayout {
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 14px;
+                        Campos {
+                            etiqueta: "Nombre";
+                            Campo {
+                                etiqueta: "Nombre de la suscripción o factura";
+                                marcador: "Por ejemplo, Plan móvil";
+                                texto <=> Form.t1;
+                                init => {
+                                    self.focus();
+                                }
+                            }
+                        }
+                        Campos {
+                            etiqueta: "Tipo";
+                            Selector {
+                                etiqueta: "Tipo";
+                                opciones: Form.o1;
+                                indice <=> Form.s1;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 14px;
+                        Campos {
+                            etiqueta: "Monto al mes (COP)";
+                            ayuda: "Si cambia cada mes, pon un aproximado.";
+                            Campo {
+                                etiqueta: "Monto al mes en pesos";
+                                monto: true;
+                                texto <=> Form.t2;
+                            }
+                        }
+                        Campos {
+                            etiqueta: "Día de pago";
+                            ayuda: "Opcional. Sirve para avisarte antes.";
+                            Campo {
+                                etiqueta: "Día de pago, del 1 al 31, opcional";
+                                marcador: "Por ejemplo, 5";
+                                texto <=> Form.t3;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 14px;
+                        Campos {
+                            etiqueta: "Primer mes";
+                            Selector {
+                                etiqueta: "Primer mes que se paga";
+                                opciones: Form.o2;
+                                indice <=> Form.s2;
+                            }
+                        }
+                        Campos {
+                            etiqueta: "Año";
+                            Campo {
+                                etiqueta: "Año del primer mes";
+                                texto <=> Form.t6;
+                            }
+                        }
+                        Campos {
+                            etiqueta: "Categoría";
+                            Selector {
+                                etiqueta: "Categoría";
+                                opciones: Form.o3;
+                                indice <=> Form.s3;
+                            }
+                        }
+                    }
+                    Campos {
+                        etiqueta: "Notas";
+                        Campo {
+                            etiqueta: "Notas";
+                            multilinea: true;
+                            texto <=> Form.t4;
+                        }
+                    }
+                    Casilla {
+                        texto: "Activa: crear el pago de cada mes";
+                        marcada <=> Form.b1;
+                    }
+                }
                 HorizontalLayout {
                     spacing: 8px;
                     padding-top: 6px;

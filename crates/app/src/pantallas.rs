@@ -8,7 +8,7 @@ use crate::estado::{clave, hoy_iso, Estado};
 use crate::vistas::{self, Filtro};
 use crate::{
     App, CatsD, DatosD, DeudaFila, DeudasD, FilaMes, FilaTabla, ItemFila, Linea, LineaLog, MesesD,
-    MovsD, ResumenD, TarjetaFila, TarjetasD, Ventana,
+    MovsD, RecurrenteFila, RecurrentesD, ResumenD, TarjetaFila, TarjetasD, Ventana,
 };
 use rust_decimal::prelude::ToPrimitive;
 use slint::ComponentHandle;
@@ -467,6 +467,63 @@ pub fn tarjetas(ui: &Ventana, est: &mut Estado) -> R {
     let (trozo, pag) = paginar_local(est, "tarjetas", &filas);
     g.set_tarjetas(modelo(trozo));
     g.set_pagina(pag);
+    Ok(())
+}
+
+// ---------- Suscripciones y facturas ----------
+
+pub fn recurrentes(ui: &Ventana, est: &mut Estado) -> R {
+    let g = ui.global::<RecurrentesD>();
+    let lista = vistas::listar_recurrentes(&est.c)?;
+    g.set_cifras(cifras(vistas::cifras_recurrentes(&lista)));
+    let (mut activas, mut pausadas) = (Vec::new(), Vec::new());
+    for v in &lista {
+        let r = &v.recurrente;
+        let id = r.id.unwrap_or(0);
+        let abierta = est.abiertas_recurrentes.contains(&id);
+        let (pagos, pag) = if abierta {
+            let (f, p, _) = gastos_paginados(
+                est,
+                &format!("recurrente-{id}"),
+                Filtro {
+                    recurrente_id: Some(id),
+                    ..Default::default()
+                },
+            )?;
+            (f, p)
+        } else {
+            (vec![], pagina_vacia())
+        };
+        let destino = if r.activa {
+            &mut activas
+        } else {
+            &mut pausadas
+        };
+        destino.push(RecurrenteFila {
+            id: id as i32,
+            nombre: s(&r.nombre),
+            tipo: s(if r.factura { "Factura" } else { "Suscripción" }),
+            monto: s(&v.monto_texto),
+            dia: s(r
+                .dia_pago
+                .map(|d| format!("el {d} de cada mes"))
+                .unwrap_or("sin día fijo".into())),
+            por_pagar: s(v.por_pagar.as_deref().unwrap_or("nada")),
+            total_pagado: s(&v.total_pagado.texto),
+            abierta,
+            num: v.pagos as i32,
+            filas: modelo(pagos),
+            pagina: pag,
+        });
+    }
+    g.set_num_activas(activas.len() as i32);
+    g.set_num_pausadas(pausadas.len() as i32);
+    let (a, pa) = paginar_local(est, "recurrentes-activas", &activas);
+    let (b, pb) = paginar_local(est, "recurrentes-pausadas", &pausadas);
+    g.set_activas(modelo(a));
+    g.set_pag_activas(pa);
+    g.set_pausadas(modelo(b));
+    g.set_pag_pausadas(pb);
     Ok(())
 }
 

@@ -30,6 +30,10 @@ pub enum Formulario {
     Tarjeta {
         id: Option<i64>,
     },
+    Recurrente {
+        id: Option<i64>,
+        categorias: Vec<Option<i64>>,
+    },
     Mes {
         mes: sueldapp_dominio::Mes,
         nombre: String,
@@ -58,6 +62,7 @@ pub struct Estado {
     pub inicios: HashMap<String, usize>,
     pub abiertas: HashSet<i64>,
     pub abiertas_tarjetas: HashSet<i64>,
+    pub abiertas_recurrentes: HashSet<i64>,
     pub visibles: HashMap<i64, Gasto>,
     pub ingresos_visibles: HashMap<i64, sueldapp_dominio::Ingreso>,
     pub form: Option<Formulario>,
@@ -90,6 +95,7 @@ impl Estado {
             inicios: HashMap::new(),
             abiertas: HashSet::new(),
             abiertas_tarjetas: HashSet::new(),
+            abiertas_recurrentes: HashSet::new(),
             visibles: HashMap::new(),
             ingresos_visibles: HashMap::new(),
             form: None,

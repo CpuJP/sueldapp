@@ -11,7 +11,7 @@ use std::io::Write;
 use std::str::FromStr;
 use sueldapp_almacen::repo::{self, Catalogo};
 use sueldapp_dominio::calculos::totales_mes;
-use sueldapp_dominio::{Decimal, Deuda, Gasto, Ingreso, Tarjeta};
+use sueldapp_dominio::{Decimal, Deuda, Gasto, Ingreso, Recurrente, Tarjeta};
 
 /// Hoja marcadora de una exportación de Sueldapp.
 const MARCA: &str = "Sueldapp";
@@ -74,6 +74,7 @@ pub fn tablas(c: &Connection) -> Result<Vec<Tabla>, Error> {
     let fuentes = repo::listar_items(c, Catalogo::Fuentes)?;
     let deudas = repo::listar_deudas(c)?;
     let tarjetas = repo::listar_tarjetas(c)?;
+    let recurrentes = repo::listar_recurrentes(c)?;
     let gastos = repo::todos_gastos(c)?;
     let ingresos = repo::todos_ingresos(c)?;
 
@@ -222,6 +223,38 @@ pub fn tablas(c: &Connection) -> Result<Vec<Tabla>, Error> {
                 .collect(),
         },
         Tabla {
+            nombre: "Recurrentes",
+            encabezados: vec![
+                "id",
+                "nombre",
+                "factura",
+                "monto",
+                "dia_pago",
+                "categoria_id",
+                "desde",
+                "activa",
+                "notas",
+                "generado",
+            ],
+            filas: recurrentes
+                .iter()
+                .map(|r| {
+                    fila![
+                        r.id,
+                        r.nombre.clone(),
+                        r.factura,
+                        r.monto,
+                        r.dia_pago.map(i64::from),
+                        r.categoria_id,
+                        repo::texto_periodo(r.desde),
+                        r.activa,
+                        r.notas.clone(),
+                        r.generado.map(repo::texto_periodo)
+                    ]
+                })
+                .collect(),
+        },
+        Tabla {
             nombre: "Gastos",
             encabezados: vec![
                 "id",
@@ -238,6 +271,7 @@ pub fn tablas(c: &Connection) -> Result<Vec<Tabla>, Error> {
                 "orden",
                 "origen",
                 "fecha_pago",
+                "recurrente_id",
                 "anio",
                 "mes",
                 "estado",
@@ -264,6 +298,7 @@ pub fn tablas(c: &Connection) -> Result<Vec<Tabla>, Error> {
                         g.orden,
                         g.origen.clone(),
                         g.fecha_pago.clone(),
+                        g.recurrente_id,
                         i64::from(a),
                         i64::from(m)
                     ];
@@ -562,6 +597,27 @@ pub fn restaurar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<()
         repo::restaurar_tarjeta(c, &t, &[])?;
         conteos.tarjetas += 1;
     }
+    // Las exportaciones anteriores a la 0.7.0 no traen esta hoja.
+    if hojas.iter().any(|h| h.nombre == "Recurrentes") {
+        for f in leer("Recurrentes")? {
+            let r = Recurrente {
+                id: Some(f.req("id")?),
+                nombre: f.txt("nombre"),
+                factura: f.bool("factura")?,
+                monto: f.dec("monto")?.unwrap_or_default(),
+                dia_pago: f.entero("dia_pago")?.and_then(|d| u8::try_from(d).ok()),
+                categoria_id: f.entero("categoria_id")?,
+                desde: repo::leer_periodo(&f.txt("desde")).ok_or_else(|| {
+                    Error::Formato(format!("Mes inválido en Recurrentes: {}", f.txt("desde")))
+                })?,
+                activa: f.bool("activa")?,
+                notas: f.txt("notas"),
+                generado: f.txt_opc("generado").and_then(|p| repo::leer_periodo(&p)),
+            };
+            repo::restaurar_recurrente(c, &r, &[])?;
+            log(format!("Recurrentes!{}", r.nombre), "suscripción".into());
+        }
+    }
     for f in leer("Gastos")? {
         let g = Gasto {
             id: Some(f.req("id")?),
@@ -579,6 +635,7 @@ pub fn restaurar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<()
             origen: f.txt_opc("origen"),
             // Las exportaciones anteriores no traen esta columna.
             fecha_pago: f.txt_opc("fecha_pago"),
+            recurrente_id: f.entero("recurrente_id")?,
         };
         g.validar()?;
         repo::restaurar_gasto(c, &g)?;

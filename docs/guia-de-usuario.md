@@ -7,7 +7,7 @@ app nunca se conecta a internet.
 
 ## 1. Primer uso: traer tu hoja
 
-1. Abre Sueldapp y ve a **Importar y exportar** (Alt + 8). Pulsa **Elegir archivo e importar**.
+1. Abre Sueldapp y ve a **Importar y exportar** (Alt + 9). Pulsa **Elegir archivo e importar**.
 2. Elige tu archivo `Ingreso-Egreso.ods`. La app solo lo lee; tu archivo no cambia.
 3. Lee el informe. Si dice **Importación correcta**, todos los totales coinciden con la hoja.
    Si hay diferencias, no se guarda nada y el informe muestra cuáles son.
@@ -121,14 +121,39 @@ que terminas.
 
 ![Deudas](capturas/deudas-detalle-claro.png)
 
-## 6. Tarjetas de crédito
+## 6. Suscripciones y facturas
+
+Aquí va lo que pagas todos los meses: suscripciones, el plan del celular, internet… Lo anotas una vez
+y la app crea el pago de cada mes por ti. Arriba ves cuánto suman al mes y al año.
+
+1. Pulsa **Nueva** y escribe el nombre, el tipo y el monto al mes. Si el valor cambia cada mes, pon
+   un aproximado.
+2. Con el **día de pago**, el pago tiene fecha y entra en las alertas de pagos cercanos. Si el mes no
+   tiene ese día (31 en febrero), se usa el último.
+3. En **Primer mes** elige desde cuándo. Se crea un pago pendiente por mes desde ahí hasta el mes
+   siguiente al actual; los que vienen se crean solos al abrir la app.
+
+- Cada pago es un gasto normal: aparece en Resumen y Movimientos, y lo marcas como pagado igual que los
+  demás. Si la factura llegó por otro valor, cámbialo en ese pago.
+- Si ya habías anotado a mano un gasto con el mismo nombre en ese mes, se enlaza y no se repite.
+- Si borras el pago de un mes, no vuelve a aparecer.
+- Al cambiar el monto, el día o la categoría, se actualizan los pagos pendientes desde este mes, menos
+  lo que hayas cambiado a mano. Lo pagado y los meses pasados quedan igual.
+- **¿La cancelaste o la suspendiste?** Edítala y desmarca **Activa**: pasa a *En pausa*, se quitan los
+  pagos pendientes de los meses siguientes y no se crean más. Al reactivarla no se cobran los meses en
+  pausa.
+- Al borrarla, sus pagos hasta este mes se conservan como gastos. Todo se puede **Deshacer** en el aviso.
+
+![Suscripciones y facturas](capturas/suscripciones-claro.png)
+
+## 7. Tarjetas de crédito
 
 Anota el cupo, el saldo que debes, el día de corte y el día de pago. La app calcula el disponible
 y lista los pagos de cada mes.
 
 ![Tarjetas](capturas/tarjetas-claro.png)
 
-## 7. Catálogos
+## 8. Catálogos
 
 Edita las listas que usas:
 
@@ -140,7 +165,7 @@ Si borras un estado o una fuente que está en uso, la app te pide a cuál pasan 
 
 ![Catálogos](capturas/catalogos-claro.png)
 
-## 8. Plantilla para llenar a mano
+## 9. Plantilla para llenar a mano
 
 En **Importar y exportar → Descargar plantilla** obtienes un `.ods` con hojas listas: Gastos,
 Ingresos, Deudas y Tarjetas, más las instrucciones y una hoja *Listas* con los estados, las fuentes
@@ -155,13 +180,13 @@ compartirla.
 Si alguna fila tiene un error, no se guarda nada y el informe te dice qué fila corregir. Importar el
 mismo contenido dos veces no duplica datos.
 
-## 9. Exportar
+## 10. Exportar
 
 En **Importar y exportar** puedes guardar todo en `.ods` o en `.csv` para abrirlo en cualquier
 hoja de cálculo. Si importas un `.ods` exportado por Sueldapp, se restauran todos tus datos tal
 como estaban.
 
-## 10. Avisos
+## 11. Avisos
 
 Cada acción muestra un aviso abajo a la derecha, con una franja de color y un ícono:
 
@@ -173,7 +198,7 @@ Si el aviso tiene **Deshacer**, tienes unos segundos para revertir el cambio. La
 
 ![Avisos](capturas/notificaciones-oscuro.png)
 
-## 11. Ajustes y accesibilidad
+## 12. Ajustes y accesibilidad
 
 - **Reducir transparencia:** cambia el vidrio por superficies sólidas.
 - **Reducir movimiento:** quita las animaciones. La app no lee este ajuste del sistema: actívalo aquí.
@@ -186,7 +211,7 @@ Si el aviso tiene **Deshacer**, tienes unos segundos para revertir el cambio. La
   los filtros pasan a dos columnas, las tablas anchas se desplazan de lado y los formularios largos
   se desplazan por dentro. En el Tablero, los módulos de un tercio pasan a la mitad y, en ventanas
   pequeñas, a una sola columna, sin cambiar lo que elegiste.
-- Atajos: **Alt + 1…9** cambia de sección y **Escape** cierra un diálogo. Todo se puede usar con
+- Atajos: **Alt + 1…9** y **Alt + 0** cambian de sección y **Escape** cierra un diálogo. Todo se puede usar con
   el teclado (Tab y Enter).
 
 ![Reducir transparencia](capturas/resumen-claro-solido.png)

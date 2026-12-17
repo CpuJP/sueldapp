@@ -142,6 +142,20 @@ export struct TarjetaFila {
     pagina: Pagina,
 }
 
+export struct RecurrenteFila {
+    id: int,
+    nombre: string,
+    tipo: string,
+    monto: string,
+    dia: string,
+    por-pagar: string,
+    total-pagado: string,
+    abierta: bool,
+    num: int,
+    filas: [Fila],
+    pagina: Pagina,
+}
+
 export struct ItemFila {
     id: int,
     nombre: string,
@@ -169,7 +183,7 @@ export global Util {
 }
 
 export global App {
-    in-out property <int> vista; // 0 tablero … 7 ajustes
+    in-out property <int> vista; // 0 tablero … 7 ajustes, 8 meses, 9 suscripciones
     in property <bool> demo;
     in property <bool> vacia;
     in property <string> ruta-base;
@@ -358,6 +372,21 @@ export global TarjetasD {
     callback paginar(bool);
 }
 
+export global RecurrentesD {
+    in property <[Cifra]> cifras;
+    in property <[RecurrenteFila]> activas;
+    in property <Pagina> pag-activas;
+    in property <int> num-activas;
+    in property <[RecurrenteFila]> pausadas;
+    in property <Pagina> pag-pausadas;
+    in property <int> num-pausadas;
+    callback nueva();
+    callback editar(int);
+    callback alternar(int);
+    callback paginar-pagos(int, bool);
+    callback paginar(string, bool);
+}
+
 export global CatsD {
     in property <[ItemFila]> estados;
     in property <Pagina> pag-estados;
@@ -391,7 +420,7 @@ export global DatosD {
 
 // Formulario modal genérico: los campos se reutilizan según el tipo.
 export global Form {
-    in-out property <int> tipo; // 0 cerrado, 1 gasto, 2 ingreso, 3 deuda, 4 tarjeta, 5 mes, 6 elemento de catálogo
+    in-out property <int> tipo; // 0 cerrado, 1 gasto, 2 ingreso, 3 deuda, 4 tarjeta, 5 mes, 6 elemento de catálogo, 7 suscripción o factura
     in-out property <string> titulo;
     in-out property <string> error;
     in-out property <bool> puede-borrar;

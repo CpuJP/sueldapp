@@ -36,6 +36,7 @@ importa la hoja, comprueba que cada total coincide **al centavo** y desde ahí t
 | **Resumen** | El mes o el año: ingresos, gastos, lo pagado, lo que queda y los próximos pagos (márcalos pagados con un clic y deshaz si te equivocas). |
 | **Movimientos** | Búsqueda sin tildes, filtros por año, mes, estado, categoría, deuda y tarjeta; paginación por cursor. |
 | **Deudas** | Total, pagado, pendiente (o "pagado de más"), progreso, cuotas y mes estimado de fin. |
+| **Suscripciones y facturas** | Lo que pagas cada mes (suscripciones, plan móvil…): se anota una vez y el pago de cada mes se crea solo. Costo al mes y al año, pausa y reanudación. |
 | **Tarjetas** | Cupo, saldo, disponible, día de corte y de pago, y sus pagos. |
 | **Catálogos** | Estados (y cuáles cuentan como pagado), categorías y fuentes de ingreso, todo editable. |
 | **Importar / exportar** | Hoja original con conciliación, **plantilla para llenar a mano**, exportación `.ods`/`.csv`. |
