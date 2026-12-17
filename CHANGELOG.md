@@ -6,6 +6,12 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Sin publicar]
 
+## [0.7.0] - 2026-12-17
+
+**Suscripciones y facturas:** anota una vez lo que pagas cada mes (suscripciones, plan móvil,
+internet) y la app crea sola el pago de cada mes, te avisa antes de la fecha y te dice cuánto suman
+al mes y al año.
+
 ### Añadido
 
 - Sección **Suscripciones y facturas**: se anotan una vez y la app crea sola el pago de cada mes, con su fecha, categoría y alertas. Muestra cuánto suman al mes y al año.
@@ -14,6 +20,7 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 ### Cambiado
 
 - El menú tiene una sección más: Tarjetas, Catálogos e Importar y exportar pasan a Alt + 7, 8 y 9, y Ajustes a Alt + 0.
+- Dependencias al día: rusqlite 0.44, zip 9.9, serde 1.0.230, serde_json 1.0.157 y sha2 0.11.3.
 
 ## [0.6.0] - 2026-11-17
 
@@ -137,7 +144,8 @@ Primera versión alpha.
   navegación completa con teclado.
 - Instaladores para Linux (x64 y ARM64) y Windows (x64 y ARM64).
 
-[Sin publicar]: https://github.com/CpuJP/sueldapp/compare/v0.6.0...HEAD
+[Sin publicar]: https://github.com/CpuJP/sueldapp/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/CpuJP/sueldapp/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/CpuJP/sueldapp/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/CpuJP/sueldapp/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/CpuJP/sueldapp/compare/v0.4.2...v0.5.0
