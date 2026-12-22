@@ -375,3 +375,47 @@ fn v0_9_0_agrega_los_comprobantes_a_una_base_de_la_0_8_0() {
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v0_9_1_no_cambia_el_esquema_de_la_0_9_0() {
+    let dir = std::env::temp_dir().join(format!("sueldapp-v091-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ruta = dir.join("base.sqlite3");
+    let _ = std::fs::remove_file(&ruta);
+    {
+        let c = rusqlite::Connection::open(&ruta).unwrap();
+        for sql in [
+            include_str!("../migraciones/0001_inicial.sql"),
+            include_str!("../migraciones/0002_fecha_pago.sql"),
+            include_str!("../migraciones/0003_cuotas_deuda.sql"),
+            include_str!("../migraciones/0004_plan_deuda.sql"),
+            include_str!("../migraciones/0005_recurrentes.sql"),
+            include_str!("../migraciones/0006_cargos.sql"),
+            include_str!("../migraciones/0007_comprobantes.sql"),
+        ] {
+            c.execute_batch(sql).unwrap();
+        }
+        c.execute_batch(
+            "PRAGMA user_version = 7;
+             INSERT INTO meses (id, anio, mes) VALUES (1, 2026, 12);
+             INSERT INTO gastos (id, mes_id, concepto, monto, estado_id, falta_comprobante)
+             SELECT 1, 1, 'Arriendo', '100', id, 1 FROM estados LIMIT 1;
+             INSERT INTO comprobantes (gasto_id, huella, nombre, tipo, tamano)
+             VALUES (1, printf('%064d', 7), 'Recibo.pdf', 'pdf', 10);
+             INSERT INTO reglas_comprobante (regla) VALUES (2);",
+        )
+        .unwrap();
+    }
+
+    let c = abrir(&ruta).unwrap();
+    let version: i64 = c
+        .query_row("PRAGMA user_version", [], |f| f.get(0))
+        .unwrap();
+    assert!(version >= 7);
+    let g = repo::gasto(&c, 1).unwrap();
+    assert_eq!(g.comprobantes[0].nombre, "Recibo.pdf");
+    assert!(g.falta_comprobante);
+    assert_eq!(repo::listar_reglas(&c).unwrap().len(), 1);
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
