@@ -6,6 +6,10 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Sin publicar]
 
+### Corregido
+
+- **Falta comprobante** ya no aparece en pagos que volvieron a quedar pendientes al reimportar la hoja o borrar un estado.
+
 ## [0.9.0] - 2026-12-22
 
 **Comprobantes de pago:** guarda la factura, el recibo o el pantallazo de cada pago y encuéntralo en

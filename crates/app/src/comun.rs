@@ -84,7 +84,7 @@ pub fn fila(g: &GastoVista) -> Fila {
         et.push(format!("Incluye {} de cargos", formatear(g.gasto.cargos)));
     }
     match g.gasto.comprobantes.len() {
-        0 if g.gasto.falta_comprobante => et.insert(0, "Falta comprobante".into()),
+        0 if g.gasto.falta_comprobante && g.pagado => et.insert(0, "Falta comprobante".into()),
         0 => {}
         1 => et.push("1 comprobante".into()),
         n => et.push(format!("{n} comprobantes")),

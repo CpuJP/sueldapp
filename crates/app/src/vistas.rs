@@ -618,7 +618,8 @@ pub fn buscar_gastos(c: &Connection, filtro: Filtro) -> R<Busqueda> {
                     .is_none_or(|x| Some(x) == g.recurrente_id)
                 && match filtro.con_comprobante {
                     Some(true) => !g.comprobantes.is_empty(),
-                    Some(false) => g.falta_comprobante,
+                    // La marca puede venir de antes: reimportar o borrar un estado la conservan.
+                    Some(false) => g.falta_comprobante && ctx.pagado(g.estado_id),
                     None => true,
                 }
                 && match filtro.pago.as_deref() {
@@ -731,6 +732,7 @@ fn leer_gasto(c: &Connection, gasto: &GastoEntrada) -> R<(Gasto, Option<Gasto>)>
         .transpose()
         .map_err(e)?;
     let monto = leer_monto(&gasto.monto).map_err(e)?;
+    let ctx = Contexto::cargar(c)?;
     let g = Gasto {
         id: gasto.id,
         mes_id: 0,
@@ -756,11 +758,14 @@ fn leer_gasto(c: &Connection, gasto: &GastoEntrada) -> R<(Gasto, Option<Gasto>)>
             .map_or(Decimal::ZERO, |p| p.cargos.min(monto)),
         origen: previo.as_ref().and_then(|p| p.origen.clone()),
         fecha_pago: sueldapp_dominio::formato::leer_fecha(&gasto.fecha_pago).map_err(e)?,
-        // Al adjuntarlo, o si deja de estar pagado, ya no falta.
+        // Al adjuntarlo, o si deja de estar pagado, ya no falta. La marca previa solo vale si seguía
+        // pagado.
         falta_comprobante: (gasto.falta_comprobante
-            || previo.as_ref().is_some_and(|p| p.falta_comprobante))
+            || previo
+                .as_ref()
+                .is_some_and(|p| p.falta_comprobante && ctx.pagado(p.estado_id)))
             && gasto.comprobantes.is_empty()
-            && Contexto::cargar(c)?.pagado(gasto.estado_id),
+            && ctx.pagado(gasto.estado_id),
         comprobantes: Vec::new(),
     };
     Ok((g, previo))
@@ -2775,5 +2780,80 @@ mod tests {
             .unwrap()
             .gasto;
         assert!(!g.falta_comprobante);
+    }
+
+    #[test]
+    fn solo_falta_comprobante_si_esta_pagado() {
+        let c = sueldapp_almacen::abrir_memoria().unwrap();
+        let [pagado, pendiente] = ["Pagado", "Pendiente"].map(|n| repo::id_estado(&c, n).unwrap());
+        let mes_id = mes_id(&c, 2026, 11).unwrap();
+        let de_la_hoja = |concepto: &str, estado_id| Gasto {
+            id: None,
+            mes_id,
+            concepto: concepto.into(),
+            monto: Decimal::from(900_000),
+            estado_id,
+            categoria_id: None,
+            deuda_id: None,
+            tarjeta_id: None,
+            desglose: None,
+            nota: String::new(),
+            fuera_de_bloque: false,
+            orden: 0,
+            origen: Some(format!("Hoja!{concepto}")),
+            fecha_pago: None,
+            recurrente_id: None,
+            cargos: Decimal::ZERO,
+            comprobantes: vec![],
+            falta_comprobante: true,
+        };
+        // Cuántos salen en el filtro y cuántos llevan la etiqueta.
+        let faltan = || {
+            let ver = |con_comprobante| {
+                let f = Filtro {
+                    con_comprobante,
+                    ..Default::default()
+                };
+                buscar_gastos(&c, f).unwrap().gastos
+            };
+            let con_etiqueta = |g: &GastoVista| {
+                slint::Model::iter(&crate::comun::fila(g).etiquetas)
+                    .any(|x| x == "Falta comprobante")
+            };
+            let todos = ver(None);
+            (
+                ver(Some(false)).len(),
+                todos.iter().filter(|g| con_etiqueta(g)).count(),
+            )
+        };
+        repo::guardar_gasto(&c, &de_la_hoja("Arriendo", pagado)).unwrap();
+        let agua = repo::guardar_gasto(&c, &de_la_hoja("Agua", pagado)).unwrap();
+        assert_eq!(faltan(), (2, 2));
+
+        // Reimportar la hoja con el pago otra vez pendiente.
+        repo::guardar_gasto(&c, &de_la_hoja("Agua", pendiente)).unwrap();
+        assert_eq!(faltan(), (1, 1));
+        // Volver a pagarlo desde el formulario, sin regla que lo pida, no revive la marca.
+        let entrada = GastoEntrada {
+            id: agua.id,
+            anio: 2026,
+            mes: 11,
+            concepto: "Agua".into(),
+            monto: "900.000".into(),
+            estado_id: pagado,
+            categoria_id: None,
+            deuda_id: None,
+            tarjeta_id: None,
+            nota: String::new(),
+            fuera_de_bloque: false,
+            fecha_pago: String::new(),
+            comprobantes: vec![],
+            falta_comprobante: false,
+        };
+        guardar_gasto(&c, entrada).unwrap();
+        assert_eq!(faltan(), (1, 1));
+        // Borrar el estado y pasar sus gastos a uno pendiente.
+        repo::borrar_estado(&c, pagado, Some(pendiente)).unwrap();
+        assert_eq!(faltan(), (0, 0));
     }
 }
