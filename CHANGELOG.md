@@ -6,6 +6,11 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Sin publicar]
 
+## [0.8.0] - 2026-12-22
+
+**Cuota de manejo, comisiones y seguros:** anota lo que te cobra el banco en cada deuda, préstamo o
+tarjeta. La app te dice cuánto suma al mes y al año, y lo incluye en las cuotas que crea.
+
 ### Añadido
 
 - Cuota de manejo, comisiones y seguros en deudas y tarjetas, con tantas comisiones y seguros como haga falta. Muestra cuánto suman al mes y al año.
@@ -161,7 +166,8 @@ Primera versión alpha.
   navegación completa con teclado.
 - Instaladores para Linux (x64 y ARM64) y Windows (x64 y ARM64).
 
-[Sin publicar]: https://github.com/CpuJP/sueldapp/compare/v0.7.1...HEAD
+[Sin publicar]: https://github.com/CpuJP/sueldapp/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/CpuJP/sueldapp/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/CpuJP/sueldapp/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/CpuJP/sueldapp/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/CpuJP/sueldapp/compare/v0.5.1...v0.6.0
