@@ -6,6 +6,8 @@
 *.sqlite3
 *.db
 *.db-*
+*.comprobantes/
+sueldapp-copia*.zip
 datos/
 logs/
 *.log

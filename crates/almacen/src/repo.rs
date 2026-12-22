@@ -5,7 +5,9 @@
 use crate::{Error, Resultado};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
+use sueldapp_dominio::comprobantes::{huella_valida, Ambito, Comprobante, Regla, TipoArchivo};
 use sueldapp_dominio::{
     Cargo, Decimal, Deuda, Estado, Gasto, Ingreso, Item, Mes, Periodo, Recurrente, Tarjeta,
     TipoCargo,
@@ -184,7 +186,7 @@ pub fn restaurar_mes(c: &Connection, m: &MesCompleto) -> Resultado<()> {
 
 const COLS_GASTO: &str = "id, mes_id, concepto, monto, estado_id, categoria_id, deuda_id, \
     tarjeta_id, desglose, nota, fuera_de_bloque, orden, origen, fecha_pago, recurrente_id, \
-    cargos";
+    cargos, falta_comprobante";
 
 fn fila_gasto(f: &Row) -> rusqlite::Result<Gasto> {
     Ok(Gasto {
@@ -204,6 +206,8 @@ fn fila_gasto(f: &Row) -> rusqlite::Result<Gasto> {
         fecha_pago: f.get(13)?,
         recurrente_id: f.get(14)?,
         cargos: dec(f, 15)?,
+        comprobantes: Vec::new(),
+        falta_comprobante: f.get(16)?,
     })
 }
 
@@ -215,7 +219,22 @@ fn consultar_gastos(
     let mut s = c.prepare(&format!(
         "SELECT {COLS_GASTO} FROM gastos {filtro} ORDER BY mes_id, orden, id"
     ))?;
-    let v = s.query_map(p, fila_gasto)?.collect::<Result<_, _>>()?;
+    let mut v: Vec<Gasto> = s.query_map(p, fila_gasto)?.collect::<Result<_, _>>()?;
+    // Una sola consulta para todos los comprobantes, no una por gasto.
+    let mut s = c.prepare(&format!(
+        "SELECT gasto_id, huella, nombre, tipo, tamano FROM comprobantes \
+         WHERE gasto_id IN (SELECT id FROM gastos {filtro}) ORDER BY id"
+    ))?;
+    let mut de: HashMap<i64, Vec<Comprobante>> = HashMap::new();
+    for x in s.query_map(p, |f| Ok((f.get(0)?, fila_comprobante(f)?)))? {
+        let (id, x) = x?;
+        de.entry(id).or_default().push(x);
+    }
+    for g in &mut v {
+        if let Some(x) = g.id.and_then(|id| de.remove(&id)) {
+            g.comprobantes = x;
+        }
+    }
     Ok(v)
 }
 
@@ -233,10 +252,120 @@ pub fn gasto(c: &Connection, id: i64) -> Resultado<Gasto> {
         .ok_or(Error::NoEncontrado)
 }
 
+fn fila_comprobante(f: &Row) -> rusqlite::Result<Comprobante> {
+    let invalido = |col, que: String| {
+        rusqlite::Error::FromSqlConversionFailure(col, rusqlite::types::Type::Text, que.into())
+    };
+    let tipo: String = f.get(3)?;
+    let huella: String = f.get(1)?;
+    // La huella forma la ruta del archivo, y la base puede venir de una copia ajena.
+    if !huella_valida(&huella) {
+        return Err(invalido(1, "huella de comprobante inválida".into()));
+    }
+    Ok(Comprobante {
+        huella,
+        nombre: f.get(2)?,
+        tipo: TipoArchivo::de_clave(&tipo)
+            .ok_or_else(|| invalido(3, format!("tipo de comprobante inválido: {tipo}")))?,
+        tamano: f.get::<_, i64>(4)?.max(0) as u64,
+    })
+}
+
+/// Deja exactamente estos comprobantes. `guardar_gasto` no los toca.
+pub fn poner_comprobantes(c: &Connection, gasto: i64, v: &[Comprobante]) -> Resultado<()> {
+    c.execute("DELETE FROM comprobantes WHERE gasto_id = ?1", [gasto])?;
+    let mut s = c.prepare(
+        "INSERT INTO comprobantes (gasto_id, huella, nombre, tipo, tamano) VALUES (?1,?2,?3,?4,?5)",
+    )?;
+    for x in v {
+        s.execute(params![
+            gasto,
+            x.huella,
+            x.nombre,
+            x.tipo.clave(),
+            x.tamano as i64
+        ])?;
+    }
+    Ok(())
+}
+
+/// Huellas de los archivos que algún pago usa.
+pub fn huellas_en_uso(c: &Connection) -> Resultado<HashSet<String>> {
+    let mut s = c.prepare("SELECT DISTINCT huella FROM comprobantes")?;
+    let v = s.query_map([], |f| f.get(0))?.collect::<Result<_, _>>()?;
+    Ok(v)
+}
+
+fn columna_de(a: Ambito) -> Option<(&'static str, i64)> {
+    match a {
+        Ambito::General => None,
+        Ambito::Categoria(id) => Some(("categoria_id", id)),
+        Ambito::Deuda(id) => Some(("deuda_id", id)),
+        Ambito::Tarjeta(id) => Some(("tarjeta_id", id)),
+        Ambito::Recurrente(id) => Some(("recurrente_id", id)),
+    }
+}
+
+/// Cuándo pedir comprobante, en el orden en que se añadieron.
+pub fn listar_reglas(c: &Connection) -> Resultado<Vec<(Ambito, Regla)>> {
+    let mut s = c.prepare(
+        "SELECT categoria_id, deuda_id, tarjeta_id, recurrente_id, regla \
+         FROM reglas_comprobante ORDER BY id",
+    )?;
+    let v = s
+        .query_map([], |f| {
+            let ambito = match (f.get(0)?, f.get(1)?, f.get(2)?, f.get(3)?) {
+                (Some(id), _, _, _) => Ambito::Categoria(id),
+                (_, Some(id), _, _) => Ambito::Deuda(id),
+                (_, _, Some(id), _) => Ambito::Tarjeta(id),
+                (_, _, _, Some(id)) => Ambito::Recurrente(id),
+                _ => Ambito::General,
+            };
+            Ok((ambito, Regla::de_numero(f.get(4)?).unwrap_or_default()))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(v)
+}
+
+/// Pone, cambia o (con `None`) quita una regla.
+pub fn poner_regla(c: &Connection, a: Ambito, regla: Option<Regla>) -> Resultado<()> {
+    let (columna, id) = columna_de(a).unwrap_or(("NULL", 0));
+    let donde = match a {
+        Ambito::General => {
+            "coalesce(categoria_id, deuda_id, tarjeta_id, recurrente_id) IS NULL AND ?1 = 0".into()
+        }
+        _ => format!("{columna} = ?1"),
+    };
+    let Some(regla) = regla else {
+        c.execute(
+            &format!("DELETE FROM reglas_comprobante WHERE {donde}"),
+            [id],
+        )?;
+        return Ok(());
+    };
+    let n = c.execute(
+        &format!("UPDATE reglas_comprobante SET regla = ?2 WHERE {donde}"),
+        params![id, regla as i64],
+    )?;
+    if n == 0 {
+        match a {
+            Ambito::General => c.execute(
+                "INSERT INTO reglas_comprobante (regla) VALUES (?1)",
+                [regla as i64],
+            )?,
+            _ => c.execute(
+                &format!("INSERT INTO reglas_comprobante ({columna}, regla) VALUES (?1, ?2)"),
+                params![id, regla as i64],
+            )?,
+        };
+    }
+    Ok(())
+}
+
 fn insertar_gasto(c: &Connection, g: &Gasto, id: Option<i64>) -> Resultado<i64> {
     c.execute(
         &format!(
-            "INSERT INTO gastos ({COLS_GASTO}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"
+            "INSERT INTO gastos ({COLS_GASTO}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)"
         ),
         params![
             id,
@@ -254,17 +383,23 @@ fn insertar_gasto(c: &Connection, g: &Gasto, id: Option<i64>) -> Resultado<i64> 
             g.origen,
             g.fecha_pago,
             g.recurrente_id,
-            texto(g.cargos)
+            texto(g.cargos),
+            g.falta_comprobante
         ],
     )?;
-    Ok(c.last_insert_rowid())
+    let id = c.last_insert_rowid();
+    if !g.comprobantes.is_empty() {
+        poner_comprobantes(c, id, &g.comprobantes)?;
+    }
+    Ok(id)
 }
 
 pub fn guardar_gasto(c: &Connection, g: &Gasto) -> Resultado<Gasto> {
     g.validar()?;
     let id = match resolver_id(c, "gastos", g.id, &g.origen)? {
         Some(id) => {
-            // Reimportar por `origen` no trae fecha, suscripción ni cargos: no debe borrar los anotados.
+            // Reimportar por `origen` no trae fecha, suscripción, cargos ni comprobantes: no debe
+            // borrar los anotados.
             let previo = if g.id.is_none() {
                 Some(gasto(c, id)?)
             } else {
@@ -277,6 +412,9 @@ pub fn guardar_gasto(c: &Connection, g: &Gasto) -> Resultado<Gasto> {
             let recurrente_id = g
                 .recurrente_id
                 .or(previo.as_ref().and_then(|p| p.recurrente_id));
+            let falta = previo
+                .as_ref()
+                .map_or(g.falta_comprobante, |p| p.falta_comprobante);
             // Con otro monto, la hoja manda: ese monto no incluye los cargos.
             let cargos = previo
                 .filter(|p| p.monto == g.monto)
@@ -285,7 +423,7 @@ pub fn guardar_gasto(c: &Connection, g: &Gasto) -> Resultado<Gasto> {
                 "UPDATE gastos SET mes_id=?1, concepto=?2, monto=?3, estado_id=?4, categoria_id=?5, \
                  deuda_id=?6, tarjeta_id=?7, desglose=?8, nota=?9, fuera_de_bloque=?10, orden=?11, \
                  origen=?12, fecha_pago=?13, recurrente_id=?15, \
-                 cargos=?16 WHERE id=?14",
+                 cargos=?16, falta_comprobante=?17 WHERE id=?14",
                 params![
                     g.mes_id,
                     g.concepto.trim(),
@@ -302,7 +440,8 @@ pub fn guardar_gasto(c: &Connection, g: &Gasto) -> Resultado<Gasto> {
                     fecha_pago,
                     id,
                     recurrente_id,
-                    texto(cargos)
+                    texto(cargos),
+                    falta
                 ],
             )?;
             exigir_cambio(n)?;
@@ -1089,7 +1228,7 @@ pub fn vaciar_todo(c: &Connection) -> Resultado<()> {
     c.execute_batch(
         "DELETE FROM gastos; DELETE FROM ingresos; DELETE FROM meses; DELETE FROM deudas;
          DELETE FROM recurrentes; DELETE FROM tarjetas; DELETE FROM estados; DELETE FROM categorias;
-         DELETE FROM fuentes_ingreso;",
+         DELETE FROM fuentes_ingreso; DELETE FROM reglas_comprobante;",
     )?;
     Ok(())
 }
@@ -1122,6 +1261,8 @@ mod tests {
             fecha_pago: None,
             recurrente_id: None,
             cargos: Decimal::ZERO,
+            comprobantes: vec![],
+            falta_comprobante: false,
         }
     }
 
@@ -1301,6 +1442,63 @@ mod tests {
         assert_eq!(guardar_gasto(&c, &hoja).unwrap().cargos, d("500.50"));
         hoja.monto = d("12000");
         assert_eq!(guardar_gasto(&c, &hoja).unwrap().cargos, Decimal::ZERO);
+    }
+
+    #[test]
+    fn comprobantes_y_reglas() {
+        let c = abrir_memoria().unwrap();
+        let m = mes_nuevo(&c);
+        let comprobante = |x: &str| Comprobante {
+            huella: x.repeat(64),
+            nombre: format!("{x}.pdf"),
+            tipo: TipoArchivo::Pdf,
+            tamano: 10,
+        };
+        let mut g = nuevo_gasto(m, Some("Hoja!A1"));
+        g.falta_comprobante = true;
+        let id = guardar_gasto(&c, &g).unwrap().id.unwrap();
+        let otro = guardar_gasto(&c, &nuevo_gasto(m, None)).unwrap();
+        let v = vec![comprobante("b"), comprobante("a")];
+        poner_comprobantes(&c, id, &v).unwrap();
+        poner_comprobantes(&c, otro.id.unwrap(), &v[..1]).unwrap();
+        // Cada gasto con los suyos, en su orden; reimportar no los toca.
+        let r = guardar_gasto(&c, &nuevo_gasto(m, Some("Hoja!A1"))).unwrap();
+        assert_eq!((&r.comprobantes, r.falta_comprobante), (&v, true));
+        let todos = todos_gastos(&c).unwrap();
+        assert_eq!(todos[1].comprobantes, v[..1]);
+        assert_eq!(huellas_en_uso(&c).unwrap().len(), 2);
+        // Borrar el gasto o el mes y deshacer los devuelve.
+        let b = borrar_gasto(&c, id).unwrap();
+        assert_eq!(huellas_en_uso(&c).unwrap().len(), 1);
+        assert_eq!(restaurar_gasto(&c, &b).unwrap(), b);
+        let mes = borrar_mes(&c, m).unwrap();
+        assert!(huellas_en_uso(&c).unwrap().is_empty());
+        restaurar_mes(&c, &mes).unwrap();
+        assert_eq!(todos_gastos(&c).unwrap(), todos);
+
+        let cat = listar_items(&c, Catalogo::Categorias).unwrap()[0]
+            .id
+            .unwrap();
+        let (gral, de_cat) = (Ambito::General, Ambito::Categoria(cat));
+        assert!(listar_reglas(&c).unwrap().is_empty());
+        poner_regla(&c, gral, Some(Regla::Opcional)).unwrap();
+        poner_regla(&c, de_cat, Some(Regla::Obligatorio)).unwrap();
+        poner_regla(&c, gral, Some(Regla::Obligatorio)).unwrap();
+        poner_regla(&c, de_cat, Some(Regla::NoPedir)).unwrap();
+        assert_eq!(
+            listar_reglas(&c).unwrap(),
+            [(gral, Regla::Obligatorio), (de_cat, Regla::NoPedir)]
+        );
+        // Quitar una no quita la otra, y una referencia que no existe se rechaza.
+        poner_regla(&c, de_cat, None).unwrap();
+        assert_eq!(listar_reglas(&c).unwrap(), [(gral, Regla::Obligatorio)]);
+        poner_regla(&c, gral, None).unwrap();
+        assert!(listar_reglas(&c).unwrap().is_empty());
+        assert!(poner_regla(&c, Ambito::Deuda(99), Some(Regla::Opcional)).is_err());
+        // Una huella que no lo es no puede volverse una ruta.
+        c.execute("UPDATE comprobantes SET huella = '../' || id", [])
+            .unwrap();
+        assert!(todos_gastos(&c).is_err());
     }
 
     fn mes_nuevo(c: &Connection) -> i64 {

@@ -418,6 +418,8 @@ mod tests {
             fecha_pago: None,
             recurrente_id: None,
             cargos: Dinero::ZERO,
+            comprobantes: vec![],
+            falta_comprobante: false,
         }
     }
 

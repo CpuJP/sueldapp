@@ -34,12 +34,13 @@ importa la hoja, comprueba que cada total coincide **al centavo** y desde ahí t
 |---|---|
 | **Tablero** | Ingresos vs. gastos por mes, lo que sobra o falta, saldo acumulado, tasa de ahorro, promedios, mejor y peor mes, gasto por categoría, destino, estado y concepto. Periodo con calendario y por años. |
 | **Resumen** | El mes o el año: ingresos, gastos, lo pagado, lo que queda y los próximos pagos (márcalos pagados con un clic y deshaz si te equivocas). |
-| **Movimientos** | Búsqueda sin tildes, filtros por año, mes, estado, categoría, deuda y tarjeta; paginación por cursor. |
+| **Movimientos** | Búsqueda sin tildes, filtros por año, mes, estado, categoría, deuda, tarjeta y comprobante; paginación por cursor. |
+| **Comprobantes de pago** | Facturas, recibos o pantallazos (PDF e imágenes) en cada pago. Tú eliges cuándo se piden: regla general y excepciones por categoría, deuda, tarjeta o suscripción. |
 | **Deudas** | Total, pagado, pendiente (o "pagado de más"), progreso, cuotas y mes estimado de fin. Cuota de manejo, comisiones y seguros, sumados a las cuotas. |
 | **Suscripciones y facturas** | Lo que pagas cada mes (suscripciones, plan móvil…): se anota una vez y el pago de cada mes se crea solo. Costo al mes y al año, pausa y reanudación. |
 | **Tarjetas** | Cupo, saldo, disponible, día de corte y de pago, y sus pagos. Cuota de manejo, comisiones y seguros, con su costo al mes y al año. |
 | **Catálogos** | Estados (y cuáles cuentan como pagado), categorías y fuentes de ingreso, todo editable. |
-| **Importar / exportar** | Hoja original con conciliación, **plantilla para llenar a mano**, exportación `.ods`/`.csv`. |
+| **Importar / exportar** | Hoja original con conciliación, **plantilla para llenar a mano**, exportación `.ods`/`.csv`. Copia completa en un `.zip`, con los comprobantes. |
 | **Accesibilidad** | Contraste AA, uso completo con teclado, tema claro/oscuro/sistema, "reducir transparencia" y "reducir movimiento". |
 
 <p align="center">

@@ -539,6 +539,8 @@ pub fn importar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<(),
                 fecha_pago: None,
                 recurrente_id: None,
                 cargos: Decimal::ZERO,
+                comprobantes: vec![],
+                falta_comprobante: false,
             },
         )?;
         suma_hoja += monto;

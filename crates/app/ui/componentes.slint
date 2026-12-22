@@ -1,6 +1,6 @@
 // Componentes base con el lenguaje visual de vidrio de Sueldapp.
 import { Tema, Disp } from "tema.slint";
-import { Fila, Pagina, Util } from "estado.slint";
+import { Fila, Pagina, Util, Comp } from "estado.slint";
 
 export global Iconos {
     out property <string> tablero: "M4 19h16M7 15l4-5 3 3 5-7";
@@ -19,6 +19,8 @@ export global Iconos {
     out property <string> lapiz: "M4 20h4L19 9l-4-4L4 16z";
     out property <string> check: "M5 12l5 5 9-10";
     out property <string> reloj: "M20 12a8 8 0 1 1-16 0a8 8 0 1 1 16 0zM12 8v4l3 2";
+    out property <string> clip: "M21 11.5l-8.8 8.8a5.6 5.6 0 0 1-8-8L13 3.5a3.8 3.8 0 0 1 5.4 5.4l-8.8 8.8a1.9 1.9 0 0 1-2.7-2.7l8-8";
+    out property <string> documento: "M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5";
     out property <string> x: "M6 6l12 12M18 6L6 18";
     out property <string> alerta: "M12 4l9 16H3zM12 10v4M12 17v.01";
     out property <string> error: "M20 12a8 8 0 1 1-16 0a8 8 0 1 1 16 0zM9 9l6 6M15 9l-6 6";
@@ -711,6 +713,14 @@ component FilaGasto inherits Rectangle {
         abrir(fila.id);
     }
     forward-focus: fs;
+    // Debajo del contenido, para que el botón del comprobante reciba su clic.
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            fs.focus();
+            root.abrir(root.fila.id);
+        }
+    }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
@@ -754,9 +764,20 @@ component FilaGasto inherits Rectangle {
             if Disp.pequeno: HorizontalLayout {
                 spacing: 8px;
                 padding-top: 4px;
-                EstadoChip {
-                    texto: fila.estado;
-                    tipo: fila.tipo;
+                VerticalLayout {
+                    alignment: center;
+                    EstadoChip {
+                        texto: fila.estado;
+                        tipo: fila.tipo;
+                    }
+                }
+                if fila.comprobantes > 0: Boton {
+                    solo-icono: true;
+                    icono: Iconos.clip;
+                    etiqueta-accesible: "Ver comprobante de " + fila.titulo;
+                    clicked => {
+                        Comp.ver-de(fila.id);
+                    }
                 }
                 Text {
                     horizontal-stretch: 1;
@@ -773,9 +794,21 @@ component FilaGasto inherits Rectangle {
             alignment: center;
             HorizontalLayout {
                 alignment: start;
-                EstadoChip {
-                    texto: fila.estado;
-                    tipo: fila.tipo;
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    EstadoChip {
+                        texto: fila.estado;
+                        tipo: fila.tipo;
+                    }
+                }
+                if fila.comprobantes > 0: Boton {
+                    solo-icono: true;
+                    icono: Iconos.clip;
+                    etiqueta-accesible: "Ver comprobante de " + fila.titulo;
+                    clicked => {
+                        Comp.ver-de(fila.id);
+                    }
                 }
             }
         }
@@ -799,13 +832,6 @@ component FilaGasto inherits Rectangle {
                 return accept;
             }
             reject
-        }
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            fs.focus();
-            root.abrir(root.fila.id);
         }
     }
 }

@@ -10,6 +10,7 @@ use sueldapp_dominio::calculos::{
     saldo_tarjeta, situacion_mes, sumar, totales_mes, Cuota, EstadoMes, ResumenEstados,
     SituacionMes, TotalesMes,
 };
+use sueldapp_dominio::comprobantes::{regla_de, Comprobante, Regla};
 use sueldapp_dominio::formato::{dias_entre, formatear, formatear_fecha, leer_monto};
 use sueldapp_dominio::paginacion::{paginar, Direccion};
 use sueldapp_dominio::texto::{contiene, normalizar};
@@ -546,6 +547,8 @@ pub struct Filtro {
     pub recurrente_id: Option<i64>,
     /// `"pagados"` o `"pendientes"`.
     pub pago: Option<String>,
+    /// `true`: con comprobante; `false`: se pagó y falta el obligatorio.
+    pub con_comprobante: Option<bool>,
     /// Cursor devuelto por la página anterior (`cursor_siguiente` o `cursor_anterior`).
     pub cursor: Option<String>,
     pub direccion: Option<Direccion>,
@@ -598,7 +601,10 @@ pub fn buscar_gastos(c: &Connection, filtro: Filtro) -> R<Busqueda> {
             let (a, m) = ctx.periodo(g.mes_id);
             (texto.trim().is_empty()
                 || contiene(&g.concepto, texto.trim())
-                || contiene(&g.nota, texto.trim()))
+                || contiene(&g.nota, texto.trim())
+                || g.comprobantes
+                    .iter()
+                    .any(|x| contiene(&x.nombre, texto.trim())))
                 && filtro.anio.is_none_or(|x| x == a)
                 && filtro.mes.is_none_or(|x| x == m)
                 && filtro.estado_id.is_none_or(|x| x == g.estado_id)
@@ -610,6 +616,11 @@ pub fn buscar_gastos(c: &Connection, filtro: Filtro) -> R<Busqueda> {
                 && filtro
                     .recurrente_id
                     .is_none_or(|x| Some(x) == g.recurrente_id)
+                && match filtro.con_comprobante {
+                    Some(true) => !g.comprobantes.is_empty(),
+                    Some(false) => g.falta_comprobante,
+                    None => true,
+                }
                 && match filtro.pago.as_deref() {
                     Some("pagados") => ctx.pagado(g.estado_id),
                     Some("pendientes") => !ctx.pagado(g.estado_id),
@@ -660,6 +671,9 @@ pub struct GastoEntrada {
     pub fuera_de_bloque: bool,
     /// Tal como la escribió el usuario (`día/mes/año`); vacío si no hay.
     pub fecha_pago: String,
+    pub comprobantes: Vec<Comprobante>,
+    /// Se decidió pagar sin el comprobante obligatorio.
+    pub falta_comprobante: bool,
 }
 
 /// Id del mes; lo crea si no existe.
@@ -679,7 +693,38 @@ fn mes_id(c: &Connection, anio: i32, mes: u32) -> R<i64> {
     m.id.ok_or_else(|| "mes sin id".to_string())
 }
 
+/// Regla que se aplica a un pago según su categoría, deuda, tarjeta y suscripción.
+pub fn regla_de_pago(c: &Connection, g: &Gasto) -> R<Regla> {
+    Ok(regla_de(g, &repo::listar_reglas(c).map_err(e)?))
+}
+
+/// Si guardar este formulario marca el pago como pagado y hay que pedir un comprobante. Los datos
+/// inválidos dan su error antes de preguntar nada.
+pub fn regla_al_guardar(c: &Connection, gasto: &GastoEntrada) -> R<Regla> {
+    let (g, previo) = leer_gasto(c, gasto)?;
+    g.validar().map_err(e)?;
+    let ctx = Contexto::cargar(c)?;
+    let ya_pagado = previo.is_some_and(|p| ctx.pagado(p.estado_id));
+    if ya_pagado || !ctx.pagado(g.estado_id) || !gasto.comprobantes.is_empty() {
+        return Ok(Regla::NoPedir);
+    }
+    regla_de_pago(c, &g)
+}
+
 pub fn guardar_gasto(c: &Connection, gasto: GastoEntrada) -> R<GastoVista> {
+    let (mut g, _) = leer_gasto(c, &gasto)?;
+    let tx = c.unchecked_transaction().map_err(e)?;
+    g.mes_id = mes_id(&tx, gasto.anio, gasto.mes)?;
+    let g = repo::guardar_gasto(&tx, &g).map_err(e)?;
+    let id = g.id.ok_or("gasto sin id")?;
+    repo::poner_comprobantes(&tx, id, &gasto.comprobantes).map_err(e)?;
+    let g = repo::gasto(&tx, id).map_err(e)?;
+    tx.commit().map_err(e)?;
+    Ok(Contexto::cargar(c)?.gasto(g))
+}
+
+/// El gasto como quedaría (sin mes todavía) y como está.
+fn leer_gasto(c: &Connection, gasto: &GastoEntrada) -> R<(Gasto, Option<Gasto>)> {
     let previo = gasto
         .id
         .map(|id| repo::gasto(c, id))
@@ -688,8 +733,8 @@ pub fn guardar_gasto(c: &Connection, gasto: GastoEntrada) -> R<GastoVista> {
     let monto = leer_monto(&gasto.monto).map_err(e)?;
     let g = Gasto {
         id: gasto.id,
-        mes_id: mes_id(c, gasto.anio, gasto.mes)?,
-        concepto: gasto.concepto,
+        mes_id: 0,
+        concepto: gasto.concepto.clone(),
         monto,
         estado_id: gasto.estado_id,
         categoria_id: gasto.categoria_id,
@@ -700,7 +745,7 @@ pub fn guardar_gasto(c: &Connection, gasto: GastoEntrada) -> R<GastoVista> {
             .as_ref()
             .filter(|p| p.monto == monto)
             .and_then(|p| p.desglose.clone()),
-        nota: gasto.nota,
+        nota: gasto.nota.clone(),
         fuera_de_bloque: gasto.fuera_de_bloque,
         orden: previo.as_ref().map(|p| p.orden).unwrap_or(i64::MAX / 2),
         recurrente_id: previo.as_ref().and_then(|p| p.recurrente_id),
@@ -709,11 +754,16 @@ pub fn guardar_gasto(c: &Connection, gasto: GastoEntrada) -> R<GastoVista> {
             .as_ref()
             .filter(|p| p.deuda_id == gasto.deuda_id)
             .map_or(Decimal::ZERO, |p| p.cargos.min(monto)),
-        origen: previo.and_then(|p| p.origen),
+        origen: previo.as_ref().and_then(|p| p.origen.clone()),
         fecha_pago: sueldapp_dominio::formato::leer_fecha(&gasto.fecha_pago).map_err(e)?,
+        // Al adjuntarlo, o si deja de estar pagado, ya no falta.
+        falta_comprobante: (gasto.falta_comprobante
+            || previo.as_ref().is_some_and(|p| p.falta_comprobante))
+            && gasto.comprobantes.is_empty()
+            && Contexto::cargar(c)?.pagado(gasto.estado_id),
+        comprobantes: Vec::new(),
     };
-    let g = repo::guardar_gasto(c, &g).map_err(e)?;
-    Ok(Contexto::cargar(c)?.gasto(g))
+    Ok((g, previo))
 }
 
 pub fn borrar_gasto(c: &Connection, id: i64) -> R<Gasto> {
@@ -1151,6 +1201,8 @@ fn crear_cuotas(c: &Connection, d: &Deuda) -> R<Vec<i64>> {
                 fecha_pago: None,
                 recurrente_id: None,
                 cargos,
+                comprobantes: vec![],
+                falta_comprobante: false,
             },
         )
         .map_err(e)?;
@@ -1499,6 +1551,8 @@ fn crear_pagos(c: &Connection, r: &Recurrente, hoy: Periodo) -> R<(Vec<i64>, Vec
                 fecha_pago: r.fecha_pago(periodo),
                 recurrente_id: r.id,
                 cargos: Decimal::ZERO,
+                comprobantes: vec![],
+                falta_comprobante: false,
             },
         )
         .map_err(e)?;
@@ -1971,6 +2025,8 @@ mod tests {
                 nota: String::new(),
                 fuera_de_bloque: false,
                 fecha_pago: String::new(),
+                comprobantes: vec![],
+                falta_comprobante: false,
             },
         )
         .unwrap()
@@ -2154,6 +2210,8 @@ mod tests {
                 nota: String::new(),
                 fuera_de_bloque: false,
                 fecha_pago: String::new(),
+                comprobantes: vec![],
+                falta_comprobante: false,
             },
         );
         assert!(mal.is_err());
@@ -2406,6 +2464,8 @@ mod tests {
                 nota: String::new(),
                 fuera_de_bloque: false,
                 fecha_pago: String::new(),
+                comprobantes: vec![],
+                falta_comprobante: false,
             },
         )
         .unwrap();
@@ -2559,6 +2619,8 @@ mod tests {
             nota: String::new(),
             fuera_de_bloque: false,
             fecha_pago: String::new(),
+            comprobantes: vec![],
+            falta_comprobante: false,
         };
         let g = repo::gasto(&c, x.creadas[3]).unwrap();
         guardar_gasto(&c, entrada_gasto(&g, "310.000", id)).unwrap();
@@ -2645,5 +2707,73 @@ mod tests {
         // Una cuota de manejo de 0 es no tenerla.
         let v = guardar(vec![fila(TipoCargo::Manejo, "Cuota de manejo", "0", 1)]);
         assert_eq!((v.tarjeta.cargos.len(), v.cargos_texto.as_str()), (0, ""));
+    }
+
+    #[test]
+    fn comprobante_al_guardar_como_pagado() {
+        use sueldapp_dominio::comprobantes::{Ambito, TipoArchivo};
+        let c = sueldapp_almacen::abrir_memoria().unwrap();
+        let [pagado, pendiente] = ["Pagado", "Pendiente"].map(|n| repo::id_estado(&c, n).unwrap());
+        let entrada = |id, estado_id, comprobantes, falta_comprobante| GastoEntrada {
+            id,
+            anio: 2026,
+            mes: 11,
+            concepto: "Arriendo".into(),
+            monto: "900.000".into(),
+            estado_id,
+            categoria_id: None,
+            deuda_id: None,
+            tarjeta_id: None,
+            nota: String::new(),
+            fuera_de_bloque: false,
+            fecha_pago: String::new(),
+            comprobantes,
+            falta_comprobante,
+        };
+        let recibo = Comprobante {
+            huella: "0a".repeat(32),
+            nombre: "Recibo.pdf".into(),
+            tipo: TipoArchivo::Pdf,
+            tamano: 10,
+        };
+        let regla = |x| regla_al_guardar(&c, &x).unwrap();
+        assert_eq!(regla(entrada(None, pagado, vec![], false)), Regla::NoPedir);
+        repo::poner_regla(&c, Ambito::General, Some(Regla::Obligatorio)).unwrap();
+        assert_eq!(
+            regla(entrada(None, pendiente, vec![], false)),
+            Regla::NoPedir
+        );
+        assert_eq!(
+            regla(entrada(None, pagado, vec![recibo.clone()], false)),
+            Regla::NoPedir
+        );
+        assert_eq!(
+            regla(entrada(None, pagado, vec![], false)),
+            Regla::Obligatorio
+        );
+
+        // Se paga sin él: queda señalado, y no se vuelve a preguntar al editarlo.
+        let g = guardar_gasto(&c, entrada(None, pagado, vec![], true))
+            .unwrap()
+            .gasto;
+        assert!(g.falta_comprobante);
+        assert_eq!(regla(entrada(g.id, pagado, vec![], false)), Regla::NoPedir);
+        let g = guardar_gasto(&c, entrada(g.id, pagado, vec![], false))
+            .unwrap()
+            .gasto;
+        assert!(g.falta_comprobante);
+        // Al adjuntarlo, ya no falta.
+        let g = guardar_gasto(&c, entrada(g.id, pagado, vec![recibo.clone()], false))
+            .unwrap()
+            .gasto;
+        assert_eq!((g.falta_comprobante, g.comprobantes), (false, vec![recibo]));
+        // Si deja de estar pagado, tampoco.
+        let g = guardar_gasto(&c, entrada(g.id, pagado, vec![], true))
+            .unwrap()
+            .gasto;
+        let g = guardar_gasto(&c, entrada(g.id, pendiente, vec![], false))
+            .unwrap()
+            .gasto;
+        assert!(!g.falta_comprobante);
     }
 }

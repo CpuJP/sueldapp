@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Tema, Disp } from "tema.slint";
-import { App, Util, TableroD, ResumenD, MesesD, MovsD, DeudasD, TarjetasD, RecurrentesD, CatsD, DatosD, Form, Confirmar, Aviso } from "estado.slint";
+import { App, Util, TableroD, ResumenD, MesesD, MovsD, DeudasD, TarjetasD, RecurrentesD, CatsD, DatosD, Form, Confirmar, Aviso, Comp } from "estado.slint";
 import { Vidrio, Boton, Icono, Iconos } from "componentes.slint";
 import { PantallaTablero } from "pantallas/tablero.slint";
 import { PantallaResumen } from "pantallas/resumen.slint";
@@ -9,10 +9,10 @@ import { PantallaDeudas, PantallaTarjetas } from "pantallas/deudas.slint";
 import { PantallaCatalogos, PantallaDatos, PantallaAjustes } from "pantallas/otras.slint";
 import { PantallaRecurrentes } from "pantallas/recurrentes.slint";
 import { PantallaMeses } from "pantallas/meses.slint";
-import { Dialogo, DialogoAlertas, DialogoAnadir, DialogoConfirmar, DialogoModulo } from "dialogos.slint";
+import { Dialogo, DialogoAlertas, DialogoAnadir, DialogoConfirmar, DialogoModulo, DialogoComprobante } from "dialogos.slint";
 import { Notificaciones } from "notificaciones.slint";
 
-export { Tema, Disp, App, Util, TableroD, ResumenD, MesesD, MovsD, DeudasD, TarjetasD, RecurrentesD, CatsD, DatosD, Form, Confirmar }
+export { Tema, Disp, App, Util, TableroD, ResumenD, MesesD, MovsD, DeudasD, TarjetasD, RecurrentesD, CatsD, DatosD, Form, Confirmar, Comp }
 
 component Fondo inherits Rectangle {
     background: Tema.fondo;
@@ -505,6 +505,7 @@ export component Ventana inherits Window {
         if TableroD.anadir-abierto: DialogoAnadir { }
         if App.alertas-abiertas: DialogoAlertas { }
         if Form.tipo != 0: Dialogo { }
+        if Comp.visible: DialogoComprobante { }
         if Confirmar.visible: DialogoConfirmar { }
         Notificaciones {
             x: root.width - self.width - 22px;

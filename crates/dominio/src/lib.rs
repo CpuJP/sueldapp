@@ -1,6 +1,7 @@
 //! Tipos y reglas de negocio de Sueldapp. Sin IO: todo cálculo de dinero vive aquí.
 
 pub mod calculos;
+pub mod comprobantes;
 pub mod estadisticas;
 pub mod formato;
 pub mod paginacion;
@@ -63,6 +64,9 @@ pub struct Gasto {
     pub recurrente_id: Option<i64>,
     /// Parte del monto que son cargos del banco (seguros, manejo…): se paga, pero no baja la deuda.
     pub cargos: Dinero,
+    pub comprobantes: Vec<comprobantes::Comprobante>,
+    /// Se pagó sin el comprobante que la regla exigía.
+    pub falta_comprobante: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -358,11 +362,14 @@ pub const NOMBRES_MES: [&str; 12] = [
 ];
 
 #[cfg(test)]
+pub(crate) use tests::gasto as gasto_de_prueba;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rust_decimal_macros::dec;
 
-    fn gasto(concepto: &str, monto: Dinero) -> Gasto {
+    pub(crate) fn gasto(concepto: &str, monto: Dinero) -> Gasto {
         Gasto {
             id: None,
             mes_id: 1,
@@ -380,6 +387,8 @@ mod tests {
             fecha_pago: None,
             recurrente_id: None,
             cargos: Dinero::ZERO,
+            comprobantes: vec![],
+            falta_comprobante: false,
         }
     }
 

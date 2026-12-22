@@ -8,6 +8,7 @@ pub mod hoja;
 pub mod importar;
 pub mod lectura;
 pub mod plantilla;
+pub mod respaldo;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

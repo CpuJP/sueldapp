@@ -2296,6 +2296,7 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
@@ -4477,6 +4478,7 @@ name = "sueldapp"
 version = "0.8.0"
 dependencies = [
  "chrono",
+ "image",
  "png",
  "rfd",
  "rust_decimal",
@@ -4494,6 +4496,7 @@ dependencies = [
  "rusqlite",
  "rust_decimal_macros",
  "serde",
+ "sha2",
  "sueldapp-dominio",
  "thiserror 2.0.21",
 ]

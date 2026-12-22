@@ -15,6 +15,8 @@ sueldapp-ods = { version = "0.8.0", path = "../ods" }
 slint = { version = "1.18.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility"] }
 rfd = "0.18"
 png = "0.18"
+# Miniaturas de los comprobantes.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 rust_decimal = "1.43.0"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 

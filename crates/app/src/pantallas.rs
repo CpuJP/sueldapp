@@ -247,6 +247,7 @@ pub fn movimientos(ui: &Ventana, est: &mut Estado) -> R {
         c.estados.iter().map(|x| x.nombre.clone()).collect(),
     ));
     g.set_o_pagos(textos(["Todos", "Solo pagados", "Solo sin pagar"]));
+    g.set_o_comprobantes(textos(["Todos", "Con comprobante", "Falta comprobante"]));
     g.set_o_categorias(con_todos(
         "Todas",
         c.categorias.iter().map(|x| x.nombre.clone()).collect(),
@@ -282,6 +283,11 @@ pub fn movimientos(ui: &Ventana, est: &mut Estado) -> R {
         categoria_id: elegido(g.get_categoria(), &o.categorias),
         deuda_id: elegido(g.get_deuda(), &o.deudas),
         tarjeta_id: elegido(g.get_tarjeta(), &o.tarjetas),
+        con_comprobante: match g.get_comprobante() {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        },
         pago: match g.get_pago() {
             1 => Some("pagados".into()),
             2 => Some("pendientes".into()),

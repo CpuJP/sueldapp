@@ -4,6 +4,7 @@ use chrono::Datelike;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use sueldapp_almacen::Connection;
+use sueldapp_dominio::comprobantes::{Ambito, Comprobante};
 use sueldapp_dominio::paginacion::Direccion;
 use sueldapp_dominio::{Gasto, Periodo};
 
@@ -46,6 +47,12 @@ pub enum Formulario {
     },
 }
 
+/// Qué sigue tras pedir el comprobante.
+pub enum Para {
+    Pago(i64),
+    Formulario,
+}
+
 pub struct Rango {
     pub desde: Periodo,
     pub hasta: Periodo,
@@ -81,6 +88,19 @@ pub struct Estado {
     pub sig_aviso: i32,
     pub tam_indice: i32,
     pub ultimo_informe: Option<sueldapp_ods::importar::Informe>,
+    pub carpeta: sueldapp_almacen::archivos::Carpeta,
+    /// Lo que terminaron otros hilos.
+    pub cola: crate::comprobantes::Cola,
+    /// Comprobantes del formulario o del diálogo abierto, aún sin guardar en el pago.
+    pub comprobantes: Vec<Comprobante>,
+    pub comp_sesion: u32,
+    pub comp_para: Option<Para>,
+    /// Ya se preguntó por el comprobante de este formulario; `true` si falta el obligatorio.
+    pub comp_falta: Option<bool>,
+    pub miniaturas_pedidas: HashSet<String>,
+    /// Lo que muestra Ajustes, en el mismo orden.
+    pub excepciones: Vec<Ambito>,
+    pub candidatos: Vec<Ambito>,
 }
 
 impl Estado {
@@ -110,6 +130,17 @@ impl Estado {
             sig_aviso: 1,
             tam_indice: 0,
             ultimo_informe: None,
+            carpeta: sueldapp_almacen::archivos::Carpeta::de_base(
+                &sueldapp_almacen::ruta_por_defecto(),
+            ),
+            cola: Default::default(),
+            comprobantes: Vec::new(),
+            comp_sesion: 0,
+            comp_para: None,
+            comp_falta: None,
+            miniaturas_pedidas: HashSet::new(),
+            excepciones: Vec::new(),
+            candidatos: Vec::new(),
         }
     }
 

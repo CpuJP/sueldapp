@@ -11,6 +11,7 @@ pub use interfaz::*;
 
 mod acciones;
 mod capturas;
+mod comprobantes;
 mod comun;
 mod demo;
 mod estado;
@@ -53,7 +54,7 @@ fn main() -> Result<(), slint::PlatformError> {
     };
     let demo_activo = std::env::var_os("SUELDAPP_DEMO").is_some();
     if demo_activo {
-        if let Err(e) = demo::sembrar(&c) {
+        if let Err(e) = demo::sembrar(&c, &sueldapp_almacen::archivos::Carpeta::de_base(&ruta)) {
             eprintln!("No se pudieron crear los datos de demostración: {e}");
         }
         // Antes de abrir la ventana: así las capturas no muestran el aviso.
@@ -146,6 +147,35 @@ fn conectar(ui: &Ventana, est: &Est) {
         u, seguro, i
     )));
     f.on_cargos_cambiados(con(ui, est, |u, _| acciones::cargos_cambiados(u)));
+    // Comprobantes de pago.
+    let k = ui.global::<Comp>();
+    k.on_listo(con(ui, est, comprobantes::listo));
+    k.on_elegir(con(ui, est, comprobantes::elegir));
+    k.on_ver(cb!(ui, est, |u, e, i| comprobantes::ver(u, e, i)));
+    k.on_copia(cb!(ui, est, |u, e, i| comprobantes::guardar_copia(u, e, i)));
+    k.on_quitar(cb!(ui, est, |u, e, i| comprobantes::quitar(u, e, i)));
+    k.on_ver_de(cb!(ui, est, |u, e, id| comprobantes::ver_de(
+        u,
+        e,
+        i64::from(id)
+    )));
+    k.on_pagar(con(ui, est, comprobantes::pagar));
+    k.on_cancelar(con(ui, est, comprobantes::cancelar));
+    k.on_cambiar_general(cb!(ui, est, |u, e, n| comprobantes::cambiar_general(
+        u, e, n
+    )));
+    k.on_cambiar_excepcion(cb!(ui, est, |u, e, i, n| comprobantes::cambiar_excepcion(
+        u, e, i, n
+    )));
+    k.on_quitar_excepcion(cb!(ui, est, |u, e, i| comprobantes::quitar_excepcion(
+        u, e, i
+    )));
+    k.on_anadir_excepcion(cb!(ui, est, |u, e, i| comprobantes::anadir_excepcion(
+        u, e, i
+    )));
+    k.on_limpiar(con(ui, est, comprobantes::limpiar));
+    k.on_guardar_respaldo(con(ui, est, comprobantes::guardar_respaldo));
+    k.on_restaurar_respaldo(con(ui, est, comprobantes::restaurar_respaldo));
     let cf = ui.global::<Confirmar>();
     cf.on_si(con(ui, est, acciones::confirmar_si));
     cf.on_no(con(ui, est, |ui, e| {
@@ -327,6 +357,7 @@ fn conectar(ui: &Ventana, est: &Est) {
         g.set_mes(0);
         g.set_estado(0);
         g.set_pago(0);
+        g.set_comprobante(0);
         g.set_categoria(0);
         g.set_deuda(0);
         g.set_tarjeta(0);

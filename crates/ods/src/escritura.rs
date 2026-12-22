@@ -11,6 +11,7 @@ use std::io::Write;
 use std::str::FromStr;
 use sueldapp_almacen::repo::{self, Catalogo};
 use sueldapp_dominio::calculos::totales_mes;
+use sueldapp_dominio::comprobantes::{huella_valida, Ambito, Comprobante, Regla, TipoArchivo};
 use sueldapp_dominio::{Cargo, Decimal, Deuda, Gasto, Ingreso, Recurrente, Tarjeta, TipoCargo};
 
 /// Hoja marcadora de una exportación de Sueldapp.
@@ -244,6 +245,41 @@ pub fn tablas(c: &Connection) -> Result<Vec<Tabla>, Error> {
                 .collect(),
         },
         Tabla {
+            nombre: "Comprobantes",
+            encabezados: vec!["gasto_id", "huella", "nombre", "tipo", "tamano"],
+            filas: gastos
+                .iter()
+                .flat_map(|g| {
+                    g.comprobantes.iter().map(move |x| {
+                        fila![
+                            g.id,
+                            x.huella.clone(),
+                            x.nombre.clone(),
+                            x.tipo.clave(),
+                            x.tamano as i64
+                        ]
+                    })
+                })
+                .collect(),
+        },
+        Tabla {
+            nombre: "ReglasComprobante",
+            encabezados: vec!["para", "id", "regla"],
+            filas: repo::listar_reglas(c)?
+                .into_iter()
+                .map(|(a, r)| {
+                    let (para, id) = match a {
+                        Ambito::General => ("general", None),
+                        Ambito::Categoria(id) => ("categoria", Some(id)),
+                        Ambito::Deuda(id) => ("deuda", Some(id)),
+                        Ambito::Tarjeta(id) => ("tarjeta", Some(id)),
+                        Ambito::Recurrente(id) => ("recurrente", Some(id)),
+                    };
+                    fila![para, id, r as i64]
+                })
+                .collect(),
+        },
+        Tabla {
             nombre: "Recurrentes",
             encabezados: vec![
                 "id",
@@ -294,6 +330,7 @@ pub fn tablas(c: &Connection) -> Result<Vec<Tabla>, Error> {
                 "fecha_pago",
                 "recurrente_id",
                 "cargos",
+                "falta_comprobante",
                 "anio",
                 "mes",
                 "estado",
@@ -322,6 +359,7 @@ pub fn tablas(c: &Connection) -> Result<Vec<Tabla>, Error> {
                         g.fecha_pago.clone(),
                         g.recurrente_id,
                         g.cargos,
+                        g.falta_comprobante,
                         i64::from(a),
                         i64::from(m)
                     ];
@@ -670,9 +708,41 @@ pub fn restaurar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<()
             log(format!("Recurrentes!{}", r.nombre), "suscripción".into());
         }
     }
+    // Las exportaciones anteriores a la 0.9.0 no traen estas dos hojas.
+    let mut comprobantes: HashMap<i64, Vec<Comprobante>> = HashMap::new();
+    if hojas.iter().any(|h| h.nombre == "Comprobantes") {
+        for f in leer("Comprobantes")? {
+            let mal = || Error::Formato(format!("Comprobante inválido: {}", f.txt("nombre")));
+            let x = Comprobante {
+                huella: Some(f.txt("huella"))
+                    .filter(|h| huella_valida(h))
+                    .ok_or_else(mal)?,
+                nombre: f.txt("nombre"),
+                tipo: TipoArchivo::de_clave(&f.txt("tipo")).ok_or_else(mal)?,
+                tamano: u64::try_from(f.req("tamano")?).map_err(|_| mal())?,
+            };
+            comprobantes.entry(f.req("gasto_id")?).or_default().push(x);
+        }
+    }
+    if hojas.iter().any(|h| h.nombre == "ReglasComprobante") {
+        for f in leer("ReglasComprobante")? {
+            let mal = || Error::Formato(format!("Regla inválida: {}", f.txt("para")));
+            let a = match f.txt("para").as_str() {
+                "general" => Ambito::General,
+                "categoria" => Ambito::Categoria(f.req("id")?),
+                "deuda" => Ambito::Deuda(f.req("id")?),
+                "tarjeta" => Ambito::Tarjeta(f.req("id")?),
+                "recurrente" => Ambito::Recurrente(f.req("id")?),
+                _ => return Err(mal()),
+            };
+            let regla = Regla::de_numero(f.req("regla")?).ok_or_else(mal)?;
+            repo::poner_regla(c, a, Some(regla))?;
+        }
+    }
     for f in leer("Gastos")? {
+        let id = f.req("id")?;
         let g = Gasto {
-            id: Some(f.req("id")?),
+            id: Some(id),
             mes_id: f.req("mes_id")?,
             concepto: f.txt("concepto"),
             monto: f.dec("monto")?.unwrap_or_default(),
@@ -689,6 +759,8 @@ pub fn restaurar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<()
             fecha_pago: f.txt_opc("fecha_pago"),
             recurrente_id: f.entero("recurrente_id")?,
             cargos: f.dec("cargos")?.unwrap_or_default(),
+            comprobantes: comprobantes.remove(&id).unwrap_or_default(),
+            falta_comprobante: f.bool("falta_comprobante")?,
         };
         g.validar()?;
         repo::restaurar_gasto(c, &g)?;

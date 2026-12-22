@@ -6,6 +6,16 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Sin publicar]
 
+**Comprobantes de pago:** guarda la factura, el recibo o el pantallazo de cada pago y encuéntralo en
+segundos si hay un problema.
+
+### Añadido
+
+- Comprobantes en PDF, PNG, JPG o WebP en cada pago, de hasta 25 MB. Se ven, se guarda una copia o se quitan desde el pago, y se abren con un clic desde las listas.
+- Ajustes para pedirlos al marcar un pago como pagado: no pedir, opcional u obligatorio, con excepciones por categoría, deuda, tarjeta o suscripción. Si falta uno obligatorio, el pago queda señalado.
+- Filtro **Comprobante** en Movimientos, y la búsqueda también mira el nombre de los archivos.
+- Copia completa en un solo `.zip`, con los datos y los comprobantes, y su restauración.
+
 ## [0.8.0] - 2026-12-22
 
 **Cuota de manejo, comisiones y seguros:** anota lo que te cobra el banco en cada deuda, préstamo o

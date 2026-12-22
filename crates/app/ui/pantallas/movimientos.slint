@@ -40,9 +40,9 @@ export component PantallaMovimientos inherits VerticalLayout {
                     colspan: 2;
                     etiqueta: "Buscar";
                     Campo {
-                        etiqueta: "Buscar por concepto o nota";
+                        etiqueta: "Buscar por concepto, nota o archivo";
                         icono: Iconos.buscar;
-                        marcador: "Concepto o nota";
+                        marcador: "Concepto, nota o archivo";
                         texto <=> MovsD.texto;
                         editado => {
                             MovsD.filtrar();
@@ -104,6 +104,7 @@ export component PantallaMovimientos inherits VerticalLayout {
                 Filtro {
                     col: 0;
                     row: Disp.medio ? 3 : 1;
+                    colspan: Disp.medio ? 1 : 2;
                     etiqueta: "Categoría";
                     Selector {
                         etiqueta: "Categoría";
@@ -143,6 +144,19 @@ export component PantallaMovimientos inherits VerticalLayout {
                 Filtro {
                     col: Disp.medio ? 1 : 4;
                     row: Disp.medio ? 4 : 1;
+                    etiqueta: "Comprobante";
+                    Selector {
+                        etiqueta: "Comprobante";
+                        opciones: MovsD.o-comprobantes;
+                        indice <=> MovsD.comprobante;
+                        cambiado => {
+                            MovsD.filtrar();
+                        }
+                    }
+                }
+                Filtro {
+                    col: Disp.medio ? 0 : 5;
+                    row: Disp.medio ? 5 : 1;
                     etiqueta: " ";
                     Boton {
                         texto: "Limpiar filtros";

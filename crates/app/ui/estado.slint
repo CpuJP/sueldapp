@@ -10,6 +10,21 @@ export struct Fila {
     estado: string,
     tipo: int, // 0 pendiente, 1 pagado, 2 no, 3 aplazado
     periodo: string,
+    comprobantes: int,
+}
+
+export struct ArchivoFila {
+    nombre: string,
+    detalle: string,
+    miniatura: image,
+    con-miniatura: bool,
+    disponible: bool,
+}
+
+// Excepción de Ajustes; `regla` es la posición en Comp.niveles.
+export struct ReglaFila {
+    nombre: string,
+    regla: int,
 }
 
 export struct Pagina {
@@ -338,9 +353,11 @@ export global MovsD {
     in-out property <int> mes;
     in-out property <int> estado;
     in-out property <int> pago;
+    in-out property <int> comprobante;
     in-out property <int> categoria;
     in-out property <int> deuda;
     in-out property <int> tarjeta;
+    in property <[string]> o-comprobantes;
     in property <[string]> o-anios;
     in property <[string]> o-meses;
     in property <[string]> o-estados;
@@ -471,6 +488,42 @@ export global Form {
     callback guardar();
     callback borrar();
     callback cancelar();
+}
+
+// Comprobantes de pago, sus reglas y la copia completa.
+export global Comp {
+    in property <[ArchivoFila]> archivos;
+    in-out property <bool> cargando;
+    in property <string> error;
+    callback elegir();
+    callback ver(int);
+    callback copia(int);
+    callback quitar(int);
+    callback ver-de(int); // id del gasto
+    callback listo(); // terminó un trabajo de otro hilo
+    // Diálogo al marcar como pagado.
+    in-out property <bool> visible;
+    in property <string> concepto;
+    in-out property <bool> obligatorio;
+    callback pagar();
+    callback cancelar();
+    // Ajustes. Mismo orden que Regla::TODAS.
+    out property <[string]> niveles: ["No pedir", "Opcional", "Obligatorio"];
+    in-out property <int> general;
+    in property <[ReglaFila]> excepciones;
+    in property <[string]> candidatos;
+    in-out property <int> candidato;
+    in property <string> espacio;
+    in property <string> sin-uso;
+    callback cambiar-general(int);
+    callback cambiar-excepcion(int, int);
+    callback quitar-excepcion(int);
+    callback anadir-excepcion(int);
+    callback limpiar();
+    // Copia completa.
+    in-out property <bool> ocupado;
+    callback guardar-respaldo();
+    callback restaurar-respaldo();
 }
 
 export global Confirmar {

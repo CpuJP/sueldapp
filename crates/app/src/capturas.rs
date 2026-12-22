@@ -3,12 +3,14 @@
 //! así que no depende de herramientas del sistema. Al terminar cierra la app.
 
 use crate::acciones::{abrir_gasto, navegar, Est};
-use crate::{App, Form, Tema, Ventana};
-use slint::{ComponentHandle, Timer};
+use crate::{App, Comp, Form, Tema, Ventana};
+use slint::{ComponentHandle, Model, Timer};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
+use sueldapp_almacen::repo;
+use sueldapp_dominio::Gasto;
 
 enum Paso {
     Prueba,
@@ -36,6 +38,8 @@ enum Paso {
     /// Tarjeta con cargos: ventana alta y la más pequeña.
     DialogoCargos(f32, f32, &'static str),
     PruebaCasillas,
+    /// Pasos de comprobantes: la carga termina en otro hilo, por eso son varios.
+    Comprobantes(fn(&Ventana, &Est) -> Result<(), String>, &'static str),
     AlertasMovil,
     PruebaMenu,
     Arrastre,
@@ -131,6 +135,18 @@ pub fn iniciar(ui: &Ventana, est: &Est, carpeta: PathBuf) {
         Paso::DialogoCargos(1280., 1100., "dialogo-cargos"),
         Paso::DialogoCargos(360., 1300., "adaptar-movil-cargos"),
         Paso::PruebaCasillas,
+        Paso::Comprobantes(comp_pedir, "comprobante-pedir"),
+        Paso::Comprobantes(comp_cargar, ""),
+        Paso::Comprobantes(comp_cargado, "comprobante-cargado"),
+        Paso::Comprobantes(comp_pagar, "comprobantes-movimientos"),
+        Paso::Comprobantes(comp_ajustes, "comprobantes-ajustes"),
+        Paso::Comprobantes(comp_ajustes_movil, "adaptar-movil-comprobantes-ajustes"),
+        Paso::Comprobantes(comp_formulario, "comprobantes-formulario"),
+        Paso::Comprobantes(
+            comp_formulario_movil,
+            "adaptar-movil-comprobantes-formulario",
+        ),
+        Paso::Comprobantes(comp_respaldo, "comprobantes-datos"),
     ]);
     pasos.push(Paso::Cerrar);
     pasos.reverse();
@@ -147,6 +163,9 @@ pub fn iniciar(ui: &Ventana, est: &Est, carpeta: PathBuf) {
         Duration::from_millis(700),
         move || {
             let Some(ui) = debil.upgrade() else { return };
+            if ui.global::<Comp>().get_cargando() {
+                return;
+            }
             if let Some(nombre) = pendiente.borrow_mut().take() {
                 if let Err(e) = guardar(&ui, &carpeta.join(format!("{nombre}.png"))) {
                     eprintln!("captura {nombre}: {e}");
@@ -301,6 +320,15 @@ pub fn iniciar(ui: &Ventana, est: &Est, carpeta: PathBuf) {
                         let _ = std::fs::write(carpeta.join("prueba-casillas-fallo.txt"), &e);
                     }
                 }
+                Some(Paso::Comprobantes(paso, nombre)) => match paso(&ui, &est) {
+                    Ok(()) if nombre.is_empty() => {}
+                    Ok(()) => *pendiente.borrow_mut() = Some(nombre.to_string()),
+                    Err(e) => {
+                        eprintln!("{nombre}: {e}");
+                        let ruta = carpeta.join(format!("prueba-fallo-comp-{nombre}.txt"));
+                        let _ = std::fs::write(ruta, &e);
+                    }
+                },
                 Some(Paso::AlertasMovil) => {
                     tamano(&ui, 360., 640.);
                     navegar(&ui, &est, 1);
@@ -687,6 +715,247 @@ fn prueba_configuracion(ui: &Ventana, est: &Est) -> Result<(), String> {
 
 const MES_PRUEBA: (i32, u32) = (2026, 12);
 
+/// Marca como pagado y, si pide comprobante, sigue sin él.
+fn marcar(ui: &Ventana, id: i64) {
+    ui.global::<crate::ResumenD>()
+        .invoke_marcar_pagado(id as i32);
+    if ui.global::<Comp>().get_visible() {
+        ui.global::<Comp>().invoke_pagar();
+    }
+}
+
+// ---------- Comprobantes ----------
+
+const MES_COMPROBANTES: (i32, u32) = (2026, 11);
+
+fn gastos_comp(est: &Est) -> Result<Vec<Gasto>, String> {
+    let c = &est.borrow().c;
+    let (anio, mes) = MES_COMPROBANTES;
+    let m = repo::mes_por_periodo(c, anio, mes).map_err(|e| e.to_string())?;
+    let id = m.and_then(|m| m.id).ok_or("sin mes")?;
+    repo::gastos_de_mes(c, id).map_err(|e| e.to_string())
+}
+
+fn exigir(ok: bool, mensaje: &str) -> Result<(), String> {
+    ok.then_some(()).ok_or_else(|| mensaje.to_string())
+}
+
+fn pagado(est: &Est, g: &Gasto) -> bool {
+    repo::listar_estados(&est.borrow().c)
+        .unwrap_or_default()
+        .iter()
+        .any(|x| x.id == Some(g.estado_id) && x.cuenta_pagado)
+}
+
+fn comp_pedir(ui: &Ventana, est: &Est) -> Result<(), String> {
+    navegar(ui, est, 1);
+    ui.global::<Comp>().invoke_cambiar_general(2);
+    let g = &gastos_comp(est)?[0];
+    exigir(!pagado(est, g), "el gasto de prueba ya estaba pagado")?;
+    ui.global::<crate::ResumenD>()
+        .invoke_marcar_pagado(g.id.unwrap_or(0) as i32);
+    exigir(ui.global::<Comp>().get_visible(), "no pidió el comprobante")?;
+    exigir(!pagado(est, &gastos_comp(est)?[0]), "pagó sin preguntar")
+}
+
+fn comp_cargar(ui: &Ventana, est: &Est) -> Result<(), String> {
+    let dir = std::env::temp_dir();
+    let (png, txt) = (
+        dir.join("sueldapp-Recibo de prueba.png"),
+        dir.join("sueldapp-notas.pdf"),
+    );
+    // Distinto del recibo de la demostración: el mismo contenido se guarda una sola vez.
+    std::fs::write(&png, [crate::demo::recibo(), vec![0]].concat()).map_err(|e| e.to_string())?;
+    std::fs::write(&txt, "no soy un pdf").map_err(|e| e.to_string())?;
+    crate::comprobantes::cargar(ui, est, vec![png, txt]);
+    let k = ui.global::<Comp>();
+    exigir(k.get_cargando(), "no indicó que está cargando")?;
+    k.invoke_pagar();
+    exigir(k.get_visible(), "dejó pagar con la carga a medias")
+}
+
+fn comp_cargado(ui: &Ventana, _est: &Est) -> Result<(), String> {
+    for n in ["sueldapp-Recibo de prueba.png", "sueldapp-notas.pdf"] {
+        let _ = std::fs::remove_file(std::env::temp_dir().join(n));
+    }
+    let k = ui.global::<Comp>();
+    exigir(!k.get_cargando(), "la carga no terminó")?;
+    exigir(k.get_archivos().row_count() == 1, "no quedó un archivo")?;
+    let a = k.get_archivos().row_data(0).ok_or("sin archivo")?;
+    exigir(a.con_miniatura && a.disponible, "sin miniatura")?;
+    exigir(k.get_error() != "", "aceptó un archivo que no es PDF")
+}
+
+fn comp_pagar(ui: &Ventana, est: &Est) -> Result<(), String> {
+    let k = ui.global::<Comp>();
+    k.invoke_pagar();
+    let v = gastos_comp(est)?;
+    exigir(
+        pagado(est, &v[0]) && v[0].comprobantes.len() == 1 && !v[0].falta_comprobante,
+        "no pagó con su comprobante",
+    )?;
+    // Sin archivo: queda señalado, y deshacer lo devuelve como estaba.
+    marcar(ui, v[1].id.unwrap_or(0));
+    let b = gastos_comp(est)?.swap_remove(1);
+    exigir(
+        pagado(est, &b) && b.falta_comprobante,
+        "no señaló que falta",
+    )?;
+    let aviso = est
+        .borrow()
+        .avisos
+        .last()
+        .map(|a| a.id)
+        .ok_or("sin aviso")?;
+    ui.global::<App>().invoke_deshacer(aviso);
+    let b = gastos_comp(est)?.swap_remove(1);
+    exigir(
+        !pagado(est, &b) && !b.falta_comprobante,
+        "deshacer no lo devolvió",
+    )?;
+    // Cancelar no paga.
+    ui.global::<crate::ResumenD>()
+        .invoke_marcar_pagado(b.id.unwrap_or(0) as i32);
+    k.invoke_cancelar();
+    exigir(
+        !k.get_visible() && !pagado(est, &gastos_comp(est)?[1]),
+        "cancelar no canceló",
+    )?;
+    // Desde el formulario también pregunta, y luego termina de guardar.
+    abrir_gasto(ui, est, b.id, None, None);
+    let f = ui.global::<Form>();
+    let i = {
+        let e = est.borrow();
+        let Some(crate::estado::Formulario::Gasto { estados, .. }) = &e.form else {
+            return Err("no abrió el formulario".into());
+        };
+        let id = repo::id_estado(&e.c, "Pagado").map_err(|x| x.to_string())?;
+        estados.iter().position(|x| *x == id).ok_or("sin Pagado")?
+    };
+    f.set_s1(i as i32);
+    f.invoke_guardar();
+    exigir(
+        k.get_visible() && f.get_tipo() == 1 && !pagado(est, &gastos_comp(est)?[1]),
+        "el formulario no pidió el comprobante",
+    )?;
+    k.invoke_pagar();
+    exigir(
+        f.get_tipo() == 0 && gastos_comp(est)?[1].falta_comprobante,
+        "el formulario no guardó",
+    )?;
+    // Encontrarlos en Movimientos.
+    let m = ui.global::<crate::MovsD>();
+    navegar(ui, est, 2);
+    let filas = |filtro, texto: &str| {
+        m.set_comprobante(filtro);
+        m.set_texto(texto.into());
+        m.invoke_filtrar();
+        m.get_filas().row_count()
+    };
+    exigir(filas(2, "") >= 2, "el filtro no encuentra los que faltan")?;
+    exigir(
+        filas(0, "recibo de prueba") == 1,
+        "no se busca por el nombre del archivo",
+    )?;
+    exigir(filas(1, "") == 2, "el filtro no encuentra los que tienen")
+}
+
+fn comp_ajustes(ui: &Ventana, est: &Est) -> Result<(), String> {
+    ui.global::<crate::MovsD>().invoke_limpiar();
+    navegar(ui, est, 7);
+    let k = ui.global::<Comp>();
+    let n = k.get_excepciones().row_count();
+    k.invoke_anadir_excepcion(1);
+    exigir(
+        k.get_excepciones().row_count() == n + 1,
+        "no añadió la regla",
+    )?;
+    k.invoke_cambiar_excepcion(0, 0);
+    let regla = k.get_excepciones().row_data(0).map(|x| x.regla);
+    exigir(regla == Some(0), "no cambió la regla")?;
+    tamano(ui, 1280., 1900.);
+    Ok(())
+}
+
+fn comp_ajustes_movil(ui: &Ventana, est: &Est) -> Result<(), String> {
+    tamano(ui, 360., 2100.);
+    navegar(ui, est, 7);
+    Ok(())
+}
+
+fn comp_formulario(ui: &Ventana, est: &Est) -> Result<(), String> {
+    navegar(ui, est, 1);
+    let id = gastos_comp(est)?[0].id;
+    abrir_gasto(ui, est, id, None, None);
+    exigir(
+        ui.global::<Comp>().get_archivos().row_count() == 1,
+        "el formulario no muestra el comprobante",
+    )?;
+    tamano(ui, 1280., 1100.);
+    Ok(())
+}
+
+fn comp_formulario_movil(ui: &Ventana, est: &Est) -> Result<(), String> {
+    comp_formulario(ui, est)?;
+    tamano(ui, 360., 1300.);
+    Ok(())
+}
+
+/// Copia completa, borrar un pago, restaurarla y limpiar lo que sobra.
+fn comp_respaldo(ui: &Ventana, est: &Est) -> Result<(), String> {
+    let base = sueldapp_almacen::ruta_por_defecto();
+    let zip = std::env::temp_dir().join("sueldapp-copia-prueba.zip");
+    let r = sueldapp_ods::respaldo::guardar(&base, &zip).map_err(|e| e.to_string())?;
+    exigir(
+        r.archivos == 2 && r.faltan == 0,
+        "la copia no está completa",
+    )?;
+    let antes = gastos_comp(est)?;
+    repo::borrar_gasto(&est.borrow().c, antes[0].id.unwrap_or(0)).map_err(|e| e.to_string())?;
+    let en_uso = repo::huellas_en_uso(&est.borrow().c).map_err(|e| e.to_string())?;
+    exigir(en_uso.len() == 1, "el comprobante sigue en uso")?;
+    navegar(ui, est, 7);
+    ui.global::<Comp>().invoke_limpiar();
+    ui.global::<crate::Confirmar>().invoke_si();
+    let carpeta = est.borrow().carpeta.clone();
+    exigir(
+        !carpeta.ruta(&antes[0].comprobantes[0]).exists(),
+        "no quitó el archivo sin uso",
+    )?;
+    let copias = || -> Result<Vec<PathBuf>, String> {
+        let hijos = std::fs::read_dir(base.parent().ok_or("sin carpeta")?);
+        Ok(hijos
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .filter(|x| {
+                let n = x.file_name();
+                n.to_string_lossy()
+                    .starts_with("sueldapp-antes-de-restaurar-")
+            })
+            .map(|x| x.path())
+            .collect())
+    };
+    let previas = copias()?;
+    let (nueva, r) = sueldapp_ods::respaldo::abrir(&zip, &base).map_err(|e| e.to_string())?;
+    crate::comprobantes::aplicar_restauracion(ui, est, &nueva, &r)?;
+    let _ = std::fs::remove_file(&zip);
+    exigir(gastos_comp(est)? == antes, "restaurar no devolvió el pago")?;
+    exigir(
+        carpeta.ruta(&antes[0].comprobantes[0]).exists(),
+        "restaurar no devolvió el archivo",
+    )?;
+    // La base anterior queda aparte. Solo se borra la que creó esta prueba.
+    let creadas: Vec<_> = copias()?
+        .into_iter()
+        .filter(|x| !previas.contains(x))
+        .collect();
+    exigir(creadas.len() == 1, "no guardó la base anterior")?;
+    let _ = std::fs::remove_file(&creadas[0]);
+    navegar(ui, est, 6);
+    tamano(ui, 1280., 1300.);
+    Ok(())
+}
+
 fn mes_prueba(est: &Est) -> Result<sueldapp_dominio::Mes, String> {
     sueldapp_almacen::repo::mes_por_periodo(&est.borrow().c, MES_PRUEBA.0, MES_PRUEBA.1)
         .map_err(|e| e.to_string())?
@@ -694,7 +963,7 @@ fn mes_prueba(est: &Est) -> Result<sueldapp_dominio::Mes, String> {
 }
 
 fn mes_pregunta(ui: &Ventana, est: &Est) -> Result<(), String> {
-    use crate::{Confirmar, ResumenD};
+    use crate::Confirmar;
     est.borrow_mut().resumen = MES_PRUEBA;
     navegar(ui, est, 1);
     let id = mes_prueba(est)?.id.ok_or("mes sin id")?;
@@ -714,7 +983,7 @@ fn mes_pregunta(ui: &Ventana, est: &Est) -> Result<(), String> {
     };
     let (ultimo, resto) = pendientes.split_last().ok_or("sin pendientes")?;
     for g in resto {
-        ui.global::<ResumenD>().invoke_marcar_pagado(*g as i32);
+        marcar(ui, *g);
     }
     if ui.global::<Confirmar>().get_visible() {
         return Err("preguntó con pagos pendientes".into());
@@ -722,7 +991,7 @@ fn mes_pregunta(ui: &Ventana, est: &Est) -> Result<(), String> {
     if mes_prueba(est)?.cerrado {
         return Err("se marcó sin confirmar".into());
     }
-    ui.global::<ResumenD>().invoke_marcar_pagado(*ultimo as i32);
+    marcar(ui, *ultimo);
     if !ui.global::<Confirmar>().get_visible() {
         return Err("no preguntó al pagar lo último".into());
     }
@@ -920,7 +1189,7 @@ fn prueba_cargos(ui: &Ventana, est: &Est) -> Result<(), String> {
 
 /// Acciona los mismos callbacks que los botones y comprueba el efecto en la base.
 fn prueba_de_humo(ui: &Ventana, est: &Est) -> Result<(), String> {
-    use crate::{Confirmar, ResumenD};
+    use crate::Confirmar;
     let contar = |est: &Est| -> Result<usize, String> {
         sueldapp_almacen::repo::todos_gastos(&est.borrow().c)
             .map(|v| v.len())
@@ -935,7 +1204,7 @@ fn prueba_de_humo(ui: &Ventana, est: &Est) -> Result<(), String> {
     let alertas = ui.global::<App>().get_alertas();
     let n = slint::Model::row_count(&alertas);
     let primera = slint::Model::row_data(&alertas, 0).ok_or("el modo demo debe tener alertas")?;
-    ui.global::<ResumenD>().invoke_marcar_pagado(primera.id);
+    marcar(ui, i64::from(primera.id));
     if slint::Model::row_count(&ui.global::<App>().get_alertas()) != n - 1 {
         return Err("pagar no quitó la alerta".into());
     }
@@ -970,8 +1239,7 @@ fn prueba_de_humo(ui: &Ventana, est: &Est) -> Result<(), String> {
         return Err(format!("monto mal leído: {}", nuevo.monto));
     }
     // Marcar pagado y deshacer.
-    ui.global::<ResumenD>()
-        .invoke_marcar_pagado(nuevo.id.unwrap_or(0) as i32);
+    marcar(ui, nuevo.id.unwrap_or(0));
     let aviso = est
         .borrow()
         .avisos

@@ -39,10 +39,10 @@ flowchart LR
 
 | Crate | Responsabilidad | Depende de |
 |---|---|---|
-| `dominio` | Tipos (`Mes`, `Gasto`, `Ingreso`, `Deuda`, `Tarjeta`, `Estado`), reglas de la hoja (Total, Pagado, Restante, saldos), formato y lectura de montos, normalización de texto. Sin IO. | `rust_decimal`, `serde` |
-| `almacen` | Apertura de SQLite (WAL, claves foráneas), migraciones con `PRAGMA user_version`, repositorios CRUD con *upsert* por `origen` y deshacer. | `dominio`, `rusqlite` |
-| `ods` | Lectura del XML del `.ods` sin `f64`, fórmulas simples, extracción de la pestaña `Nómina`, importador transaccional con log, conciliación, exportación `.ods`/`.csv` y restauración. Binario `importar`. | `dominio`, `almacen`, `zip`, `quick-xml` |
-| `app` | Interfaz Slint, diálogos de archivo nativos (`rfd`), enlace con el núcleo. Todas las notificaciones pasan por `src/notificaciones.rs` (tipo, duración y deshacer). | todos, `slint`, `rfd` |
+| `dominio` | Tipos (`Mes`, `Gasto`, `Ingreso`, `Deuda`, `Tarjeta`, `Estado`), reglas de la hoja (Total, Pagado, Restante, saldos), formato y lectura de montos, normalización de texto, reglas de comprobantes. Sin IO. | `rust_decimal`, `serde` |
+| `almacen` | Apertura de SQLite (WAL, claves foráneas), migraciones con `PRAGMA user_version`, repositorios CRUD con *upsert* por `origen` y deshacer. `archivos.rs`: carpeta de comprobantes por SHA-256. | `dominio`, `rusqlite`, `sha2` |
+| `ods` | Lectura del XML del `.ods` sin `f64`, fórmulas simples, extracción de la pestaña `Nómina`, importador transaccional con log, conciliación, exportación `.ods`/`.csv` y restauración. `respaldo.rs`: copia completa en `.zip`. Binario `importar`. | `dominio`, `almacen`, `zip`, `quick-xml` |
+| `app` | Interfaz Slint, diálogos de archivo nativos (`rfd`), enlace con el núcleo. Todas las notificaciones pasan por `src/notificaciones.rs` (tipo, duración y deshacer). `src/comprobantes.rs` carga archivos y hace copias en otro hilo. | todos, `slint`, `rfd`, `image` (miniaturas) |
 
 ## Reglas clave
 
@@ -56,6 +56,8 @@ flowchart LR
 
 - Base: `$SUELDAPP_DB`, o `$XDG_DATA_HOME/sueldapp/sueldapp.sqlite3`
   (por defecto `~/.local/share/sueldapp/sueldapp.sqlite3`).
+- Comprobantes: `<base>.comprobantes/` junto a la base (por defecto `sueldapp.comprobantes/`), con el
+  SHA-256 del contenido como nombre. En la base solo va la ficha. Las miniaturas se pueden volver a crear.
 - Ajustes de apariencia: `ajustes.txt` junto a la base.
 - Logs del binario `importar`: `logs/` (excluido de git).
 

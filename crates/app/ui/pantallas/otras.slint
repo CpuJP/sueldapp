@@ -1,6 +1,6 @@
 import { AboutSlint } from "std-widgets.slint";
 import { Tema, Disp } from "../tema.slint";
-import { CatsD, DatosD, App, ItemFila, Pagina } from "../estado.slint";
+import { CatsD, DatosD, App, ItemFila, Pagina, Comp } from "../estado.slint";
 import { Boton, Iconos, Campo, Separador, Ayuda, Titulo, Paginador, Interruptor, Casilla, Segmentado, EstadoChip, Selector } from "../componentes.slint";
 import { Encabezado, Desplazable, Panel, Cifras, TablaTexto } from "comun.slint";
 import { ListaLineas } from "tablero.slint";
@@ -269,6 +269,35 @@ export component PantallaDatos inherits VerticalLayout {
         }
         Panel {
             Titulo {
+                text: "Copia completa";
+            }
+            Ayuda {
+                text: "Un solo archivo .zip con todos tus datos y los comprobantes de pago. Guárdalo en una memoria u otro disco. Restaurarlo reemplaza los datos actuales, y antes guarda aparte la base que tienes.";
+            }
+            GridLayout {
+                spacing: 8px;
+                Boton {
+                    col: 0;
+                    row: 0;
+                    texto: Comp.ocupado ? "Trabajando…" : "Guardar copia completa";
+                    habilitado: !Comp.ocupado;
+                    clicked => {
+                        Comp.guardar-respaldo();
+                    }
+                }
+                Boton {
+                    col: Disp.pequeno ? 0 : 1;
+                    row: Disp.pequeno ? 1 : 0;
+                    texto: "Restaurar una copia";
+                    habilitado: !Comp.ocupado;
+                    clicked => {
+                        Comp.restaurar-respaldo();
+                    }
+                }
+            }
+        }
+        Panel {
+            Titulo {
                 text: "Historial de importaciones";
             }
             ListaLineas {
@@ -450,6 +479,79 @@ export component PantallaAjustes inherits VerticalLayout {
                     activo <=> App.alerta-boton;
                     cambiado => {
                         App.ajustes-cambiados();
+                    }
+                }
+            }
+        }
+        Panel {
+            Titulo {
+                text: "Comprobantes de pago";
+            }
+            FilaAjuste {
+                titulo: "Al marcar un pago como pagado";
+                ayuda: "Opcional: ofrece adjuntarlo. Obligatorio: si falta, el pago queda señalado.";
+                Selector {
+                    width: 150px;
+                    etiqueta: "Pedir comprobante";
+                    opciones: Comp.niveles;
+                    indice <=> Comp.general;
+                    cambiado(i) => {
+                        Comp.cambiar-general(i);
+                    }
+                }
+            }
+            for x[i] in Comp.excepciones: VerticalLayout {
+                spacing: 10px;
+                Separador { }
+                FilaAjuste {
+                    titulo: x.nombre;
+                    ayuda: "Excepción";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Selector {
+                            width: 150px;
+                            etiqueta: "Pedir comprobante, " + x.nombre;
+                            opciones: Comp.niveles;
+                            indice: x.regla;
+                            cambiado(n) => {
+                                Comp.cambiar-excepcion(i, n);
+                            }
+                        }
+                        Boton {
+                            solo-icono: true;
+                            icono: Iconos.x;
+                            etiqueta-accesible: "Quitar la regla de " + x.nombre;
+                            clicked => {
+                                Comp.quitar-excepcion(i);
+                            }
+                        }
+                    }
+                }
+            }
+            Separador { }
+            FilaAjuste {
+                titulo: "Añadir una excepción";
+                ayuda: "Para una categoría, deuda, tarjeta o suscripción. Si un pago cumple varias, gana la más estricta.";
+                Selector {
+                    width: Disp.pequeno ? 200px : 240px;
+                    etiqueta: "Añadir una excepción";
+                    opciones: Comp.candidatos;
+                    indice <=> Comp.candidato;
+                    cambiado(i) => {
+                        Comp.anadir-excepcion(i);
+                    }
+                }
+            }
+            Separador { }
+            FilaAjuste {
+                titulo: "Espacio";
+                ayuda: Comp.espacio + (Comp.sin-uso != "" ? " · " + Comp.sin-uso + " sin uso" : "");
+                Boton {
+                    texto: "Quitar archivos sin uso";
+                    // Una restauración en curso copia archivos que aún no están en la base.
+                    habilitado: Comp.sin-uso != "" && !Comp.ocupado;
+                    clicked => {
+                        Comp.limpiar();
                     }
                 }
             }

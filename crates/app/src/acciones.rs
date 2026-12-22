@@ -1,8 +1,9 @@
 //! Acciones de la interfaz: navegación, formularios, borrar con deshacer, importar/exportar.
 
+use crate::comprobantes;
 use crate::comun::{fila, modelo, s, textos};
 use crate::estado::{
-    guardar_ajustes, hoy, hoy_iso, AccionConfirmada, Ajustes, Deshacer, Estado, Formulario,
+    guardar_ajustes, hoy, hoy_iso, AccionConfirmada, Ajustes, Deshacer, Estado, Formulario, Para,
 };
 use crate::notificaciones::{self, Tipo};
 use crate::vistas::{
@@ -13,9 +14,12 @@ use crate::{p_tablero, pantallas, App, CargoFila, Confirmar, Form, Tema, Ventana
 use slint::{ComponentHandle, Model, Weak};
 use std::cell::RefCell;
 use std::rc::Rc;
-use sueldapp_almacen::repo;
+use sueldapp_almacen::{repo, Connection};
+use sueldapp_dominio::comprobantes::{Ambito, Comprobante, Regla};
 use sueldapp_dominio::formato::formatear;
-use sueldapp_dominio::{Cargo, Decimal, Estado as EstadoGasto, Item, TipoCargo, NOMBRES_MES};
+use sueldapp_dominio::{
+    Cargo, Decimal, Estado as EstadoGasto, Gasto, Item, TipoCargo, NOMBRES_MES,
+};
 
 pub type Est = Rc<RefCell<Estado>>;
 
@@ -285,6 +289,7 @@ pub fn recargar(ui: &Ventana, est: &Est) {
             9 => pantallas::recurrentes(ui, &mut e),
             5 => pantallas::catalogos(ui, &mut e),
             6 => pantallas::datos(ui, &mut e),
+            7 => comprobantes::ajustes(ui, &mut e),
             _ => Ok(()),
         })
     };
@@ -443,7 +448,14 @@ pub fn abrir_gasto(
         });
         Ok(())
     })();
-    match r {
+    // Se leen de la base: la lista visible puede ser de antes de adjuntar.
+    let r = r.and_then(|()| match id {
+        Some(id) => repo::gasto(&est.borrow().c, id)
+            .map(|g| g.comprobantes)
+            .map_err(|x| x.to_string()),
+        None => Ok(Vec::new()),
+    });
+    match r.map(|v| comprobantes::preparar(ui, est, v)) {
         Ok(()) => abrir_form(
             ui,
             1,
@@ -891,6 +903,7 @@ pub fn guardar(ui: &Ventana, est: &Est) {
     let f = ui.global::<Form>();
     // Si guardar también creó o cambió pagos, el aviso permite deshacerlo.
     let mut deshacer: Option<Deshacer> = None;
+    let mut pedir = None;
     let r = (|| -> Result<String, String> {
         let e = est.borrow();
         match e.form.as_ref().ok_or("No hay formulario abierto.")? {
@@ -901,28 +914,38 @@ pub fn guardar(ui: &Ventana, est: &Est) {
                 deudas,
                 tarjetas,
             } => {
+                if ui.global::<crate::Comp>().get_cargando() {
+                    return Err("Espera a que termine de cargar el archivo.".into());
+                }
                 let anio: i32 = f
                     .get_t3()
                     .trim()
                     .parse()
                     .map_err(|_| "El año debe ser un número de 4 cifras.")?;
-                vistas::guardar_gasto(
-                    &e.c,
-                    GastoEntrada {
-                        id: *id,
-                        anio,
-                        mes: f.get_s2() as u32 + 1,
-                        concepto: f.get_t1().to_string(),
-                        monto: f.get_t2().to_string(),
-                        estado_id: *estados.get(f.get_s1() as usize).ok_or("Elige un estado.")?,
-                        categoria_id: categorias.get(f.get_s3() as usize).copied().flatten(),
-                        deuda_id: deudas.get(f.get_s4() as usize).copied().flatten(),
-                        tarjeta_id: tarjetas.get(f.get_s5() as usize).copied().flatten(),
-                        nota: f.get_t4().to_string(),
-                        fuera_de_bloque: f.get_b1(),
-                        fecha_pago: f.get_t5().to_string(),
-                    },
-                )?;
+                let entrada = GastoEntrada {
+                    id: *id,
+                    anio,
+                    mes: f.get_s2() as u32 + 1,
+                    concepto: f.get_t1().to_string(),
+                    monto: f.get_t2().to_string(),
+                    estado_id: *estados.get(f.get_s1() as usize).ok_or("Elige un estado.")?,
+                    categoria_id: categorias.get(f.get_s3() as usize).copied().flatten(),
+                    deuda_id: deudas.get(f.get_s4() as usize).copied().flatten(),
+                    tarjeta_id: tarjetas.get(f.get_s5() as usize).copied().flatten(),
+                    nota: f.get_t4().to_string(),
+                    fuera_de_bloque: f.get_b1(),
+                    fecha_pago: f.get_t5().to_string(),
+                    comprobantes: e.comprobantes.clone(),
+                    falta_comprobante: e.comp_falta.unwrap_or(false),
+                };
+                if e.comp_falta.is_none() {
+                    let regla = vistas::regla_al_guardar(&e.c, &entrada)?;
+                    if regla != Regla::NoPedir {
+                        pedir = Some(regla);
+                        return Ok(String::new());
+                    }
+                }
+                vistas::guardar_gasto(&e.c, entrada)?;
                 Ok("Gasto guardado.".into())
             }
             Formulario::Ingreso { id, fuentes } => {
@@ -1062,6 +1085,11 @@ pub fn guardar(ui: &Ventana, est: &Est) {
             }
         }
     })();
+    if let Some(regla) = pedir {
+        return comprobantes::pedir(ui, est, Para::Formulario, &f.get_t1(), regla);
+    }
+    // Si vuelve a guardar tras un error, se pregunta otra vez.
+    est.borrow_mut().comp_falta = None;
     match r {
         Ok(msg) => {
             cerrar_form(ui, est);
@@ -1117,11 +1145,15 @@ pub fn borrar(ui: &Ventana, est: &Est) {
                         f.get_t1()
                     ),
                     Box::new(move |e: &mut Estado| {
+                        let reglas = repo::listar_reglas(&e.c).map_err(|x| x.to_string())?;
                         let b = vistas::borrar_deuda(&e.c, id)?;
+                        let reglas = reglas_perdidas(&e.c, reglas)?;
                         Ok((
                             "Deuda borrada.".into(),
-                            Box::new(move |c: &_| vistas::restaurar_deuda(c, b).map(|_| ()))
-                                as Deshacer,
+                            Box::new(move |c: &_| {
+                                vistas::restaurar_deuda(c, b)?;
+                                reponer_reglas(c, &reglas)
+                            }) as Deshacer,
                         ))
                     }),
                 )
@@ -1132,11 +1164,15 @@ pub fn borrar(ui: &Ventana, est: &Est) {
                     "¿Borrar esta tarjeta?".into(),
                     format!("{}. Sus pagos se conservan como gastos.", f.get_t1()),
                     Box::new(move |e: &mut Estado| {
+                        let reglas = repo::listar_reglas(&e.c).map_err(|x| x.to_string())?;
                         let b = vistas::borrar_tarjeta(&e.c, id)?;
+                        let reglas = reglas_perdidas(&e.c, reglas)?;
                         Ok((
                             "Tarjeta borrada.".into(),
-                            Box::new(move |c: &_| vistas::restaurar_tarjeta(c, b).map(|_| ()))
-                                as Deshacer,
+                            Box::new(move |c: &_| {
+                                vistas::restaurar_tarjeta(c, b)?;
+                                reponer_reglas(c, &reglas)
+                            }) as Deshacer,
                         ))
                     }),
                 )
@@ -1149,10 +1185,15 @@ pub fn borrar(ui: &Ventana, est: &Est) {
                      como gastos. Si puede volver, mejor ponla en pausa."
                         .into(),
                     Box::new(move |e: &mut Estado| {
+                        let reglas = repo::listar_reglas(&e.c).map_err(|x| x.to_string())?;
                         let b = vistas::borrar_recurrente(&e.c, id, hoy())?;
+                        let reglas = reglas_perdidas(&e.c, reglas)?;
                         Ok((
                             "Suscripción o factura borrada.".into(),
-                            Box::new(move |c: &_| vistas::deshacer_recurrente(c, b)) as Deshacer,
+                            Box::new(move |c: &_| {
+                                vistas::deshacer_recurrente(c, b)?;
+                                reponer_reglas(c, &reglas)
+                            }) as Deshacer,
                         ))
                     }),
                 )
@@ -1249,8 +1290,18 @@ pub fn confirmar_si(ui: &Ventana, est: &Est) {
     }
 }
 
-/// Marca un gasto como pagado (primer estado que cuenta como pagado), con deshacer.
+/// Marca un gasto como pagado; si su regla lo pide, primero ofrece adjuntar el comprobante.
 pub fn marcar_pagado(ui: &Ventana, est: &Est, id: i64) {
+    match comprobantes::pedir_al_marcar(ui, est, id) {
+        Ok(true) => {}
+        Ok(false) => pagar(ui, est, id, None),
+        Err(m) => notificaciones::error(ui, est, &m),
+    }
+}
+
+/// Pasa un gasto al primer estado que cuenta como pagado, con deshacer. `soporte`: los comprobantes
+/// elegidos y si falta el obligatorio; sin él, quedan los que tenga.
+pub fn pagar(ui: &Ventana, est: &Est, id: i64, soporte: Option<(Vec<Comprobante>, bool)>) {
     let r = (|| -> Result<(String, Deshacer), String> {
         let e = est.borrow();
         let pagado = repo::listar_estados(&e.c)
@@ -1262,14 +1313,13 @@ pub fn marcar_pagado(ui: &Ventana, est: &Est, id: i64) {
         let anterior = g.clone();
         let mut nuevo = g;
         nuevo.estado_id = pagado.id.unwrap_or(0);
-        repo::guardar_gasto(&e.c, &nuevo).map_err(|x| x.to_string())?;
+        let (nuevos, falta) = soporte.unwrap_or((nuevo.comprobantes.clone(), false));
+        nuevo.falta_comprobante = falta;
+        nuevo.comprobantes = nuevos;
+        guardar_con_comprobantes(&e.c, &nuevo)?;
         Ok((
             format!("«{}» marcado como {}.", anterior.concepto, pagado.nombre),
-            Box::new(move |c: &_| {
-                repo::guardar_gasto(c, &anterior)
-                    .map(|_| ())
-                    .map_err(|x| x.to_string())
-            }),
+            Box::new(move |c: &_| guardar_con_comprobantes(c, &anterior)),
         ))
     })();
     match r {
@@ -1279,6 +1329,31 @@ pub fn marcar_pagado(ui: &Ventana, est: &Est, id: i64) {
         }
         Err(m) => notificaciones::error(ui, est, &m),
     }
+}
+
+fn guardar_con_comprobantes(c: &Connection, g: &Gasto) -> Result<(), String> {
+    let e = |x: &dyn std::fmt::Display| x.to_string();
+    let tx = c.unchecked_transaction().map_err(|x| e(&x))?;
+    let id = repo::guardar_gasto(&tx, g).map_err(|x| e(&x))?.id;
+    repo::poner_comprobantes(&tx, id.unwrap_or(0), &g.comprobantes).map_err(|x| e(&x))?;
+    tx.commit().map_err(|x| e(&x))
+}
+
+/// Reglas de comprobante que se fueron al borrar algo.
+fn reglas_perdidas(
+    c: &Connection,
+    mut antes: Vec<(Ambito, Regla)>,
+) -> Result<Vec<(Ambito, Regla)>, String> {
+    let quedan = repo::listar_reglas(c).map_err(|x| x.to_string())?;
+    antes.retain(|x| !quedan.iter().any(|y| y.0 == x.0));
+    Ok(antes)
+}
+
+fn reponer_reglas(c: &Connection, perdidas: &[(Ambito, Regla)]) -> Result<(), String> {
+    perdidas
+        .iter()
+        .try_for_each(|(a, r)| repo::poner_regla(c, *a, Some(*r)))
+        .map_err(|x| x.to_string())
 }
 
 pub fn agregar_item(ui: &Ventana, est: &Est, tipo: i32, nombre: &str) {

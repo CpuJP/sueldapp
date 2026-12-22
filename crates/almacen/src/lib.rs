@@ -1,5 +1,6 @@
 //! Persistencia SQLite: apertura, migraciones versionadas y repositorios.
 
+pub mod archivos;
 pub mod repo;
 
 pub use rusqlite::Connection;
@@ -14,6 +15,7 @@ const MIGRACIONES: &[&str] = &[
     include_str!("../migraciones/0004_plan_deuda.sql"),
     include_str!("../migraciones/0005_recurrentes.sql"),
     include_str!("../migraciones/0006_cargos.sql"),
+    include_str!("../migraciones/0007_comprobantes.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -68,6 +70,42 @@ pub fn abrir(ruta: &Path) -> Resultado<Connection> {
     c.pragma_update(None, "journal_mode", "WAL")?;
     c.pragma_update(None, "synchronous", "NORMAL")?;
     preparar(c)
+}
+
+/// Copia coherente de la base en un archivo nuevo, aunque la app esté abierta.
+pub fn copiar_base(c: &Connection, destino: &Path) -> Resultado<()> {
+    c.execute("VACUUM INTO ?1", [destino.to_string_lossy()])?;
+    Ok(())
+}
+
+/// Abre una base traída de otro lado: comprueba que esté sana y que esta versión la entienda.
+pub fn abrir_copia(ruta: &Path) -> Resultado<Connection> {
+    let mal = || Error::Validacion("La copia está dañada: no se cambió nada.".into());
+    let c = Connection::open(ruta)?;
+    let estado: String = c
+        .query_row("PRAGMA integrity_check", [], |f| f.get(0))
+        .map_err(|_| mal())?;
+    if estado != "ok" {
+        return Err(mal());
+    }
+    let version: i64 = c.query_row("PRAGMA user_version", [], |f| f.get(0))?;
+    if version > MIGRACIONES.len() as i64 {
+        return Err(Error::Validacion(
+            "La copia es de una versión más nueva de Sueldapp. Actualiza la app primero.".into(),
+        ));
+    }
+    if version == 0 {
+        return Err(mal());
+    }
+    preparar(c)
+}
+
+/// Reemplaza todos los datos de `c` por los de `origen` sin cerrar la conexión.
+pub fn reemplazar_base(c: &mut Connection, origen: &Path) -> Resultado<()> {
+    let nueva = abrir_copia(origen)?;
+    let copia = rusqlite::backup::Backup::new(&nueva, c)?;
+    copia.run_to_completion(1000, std::time::Duration::ZERO, None)?;
+    Ok(())
 }
 
 /// Base en memoria (pruebas).

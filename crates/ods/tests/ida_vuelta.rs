@@ -3,6 +3,7 @@
 use std::io::Cursor;
 use std::str::FromStr;
 use sueldapp_almacen::repo;
+use sueldapp_dominio::comprobantes::{Ambito, Comprobante, Regla, TipoArchivo};
 use sueldapp_dominio::{
     Cargo, Decimal, Deuda, Gasto, Ingreso, Mes, Recurrente, Tarjeta, TipoCargo,
 };
@@ -118,6 +119,17 @@ fn base_con_datos() -> sueldapp_almacen::Connection {
                 fecha_pago: (i == 0).then(|| "2026-11-23".to_string()),
                 recurrente_id: if i == 1 { plan } else { None },
                 cargos: if i == 1 { d("0.5") } else { d("0") },
+                comprobantes: if i == 0 {
+                    vec![Comprobante {
+                        huella: "0f".repeat(32),
+                        nombre: "Factura <1> & recibo.pdf".into(),
+                        tipo: TipoArchivo::Pdf,
+                        tamano: 20_480,
+                    }]
+                } else {
+                    vec![]
+                },
+                falta_comprobante: i == 2,
             },
         )
         .unwrap();
@@ -141,6 +153,8 @@ fn base_con_datos() -> sueldapp_almacen::Connection {
 #[test]
 fn exportar_e_importar_conserva_todo() {
     let original = base_con_datos();
+    repo::poner_regla(&original, Ambito::General, Some(Regla::Opcional)).unwrap();
+    repo::poner_regla(&original, Ambito::Categoria(3), Some(Regla::Obligatorio)).unwrap();
     let mut bytes = Cursor::new(Vec::new());
     escribir_ods(&tablas(&original).unwrap(), &mut bytes).unwrap();
 
@@ -170,6 +184,15 @@ fn exportar_e_importar_conserva_todo() {
         repo::listar_deudas(&nueva).unwrap(),
         repo::listar_deudas(&original).unwrap()
     );
+    assert!(repo::todos_gastos(&nueva)
+        .unwrap()
+        .iter()
+        .any(|g| g.comprobantes.len() == 1));
+    assert_eq!(repo::listar_reglas(&nueva).unwrap().len(), 2);
+    assert_eq!(
+        repo::listar_reglas(&nueva).unwrap(),
+        repo::listar_reglas(&original).unwrap()
+    );
     assert_eq!(repo::listar_recurrentes(&original).unwrap().len(), 1);
     assert_eq!(
         repo::listar_recurrentes(&nueva).unwrap(),
@@ -189,14 +212,16 @@ fn exportar_e_importar_conserva_todo() {
     );
 }
 
-/// Una exportación de la 0.6.0 no trae las hojas de suscripciones y cargos ni sus columnas en Gastos.
+/// Una exportación de la 0.6.0 no trae las hojas de suscripciones, cargos y comprobantes ni sus
+/// columnas en Gastos.
 #[test]
-fn restaura_una_exportacion_sin_suscripciones_ni_cargos() {
+fn restaura_una_exportacion_antigua() {
     let original = base_con_datos();
     let mut t = tablas(&original).unwrap();
-    t.retain(|x| !["Recurrentes", "Cargos"].contains(&x.nombre));
+    let nuevas = ["Recurrentes", "Cargos", "Comprobantes", "ReglasComprobante"];
+    t.retain(|x| !nuevas.contains(&x.nombre));
     let g = t.iter_mut().find(|x| x.nombre == "Gastos").unwrap();
-    for columna in ["recurrente_id", "cargos"] {
+    for columna in ["recurrente_id", "cargos", "falta_comprobante"] {
         let i = g.encabezados.iter().position(|e| *e == columna).unwrap();
         g.encabezados.remove(i);
         for f in &mut g.filas {

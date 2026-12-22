@@ -338,3 +338,40 @@ fn v0_8_0_agrega_los_cargos_a_una_base_de_la_0_7_1() {
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// La 0.9.0 añade los comprobantes: una base de la 0.8.0 conserva sus pagos, sin comprobantes ni reglas.
+#[test]
+fn v0_9_0_agrega_los_comprobantes_a_una_base_de_la_0_8_0() {
+    let dir = std::env::temp_dir().join(format!("sueldapp-v090-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ruta = dir.join("base.sqlite3");
+    let _ = std::fs::remove_file(&ruta);
+    {
+        let c = rusqlite::Connection::open(&ruta).unwrap();
+        for sql in [
+            include_str!("../migraciones/0001_inicial.sql"),
+            include_str!("../migraciones/0002_fecha_pago.sql"),
+            include_str!("../migraciones/0003_cuotas_deuda.sql"),
+            include_str!("../migraciones/0004_plan_deuda.sql"),
+            include_str!("../migraciones/0005_recurrentes.sql"),
+            include_str!("../migraciones/0006_cargos.sql"),
+        ] {
+            c.execute_batch(sql).unwrap();
+        }
+        c.execute_batch(
+            "PRAGMA user_version = 6;
+             INSERT INTO meses (id, anio, mes) VALUES (1, 2026, 12);
+             INSERT INTO gastos (id, mes_id, concepto, monto, estado_id, cargos)
+             SELECT 1, 1, 'Cuota 1', '100', id, '5' FROM estados LIMIT 1;",
+        )
+        .unwrap();
+    }
+
+    let c = abrir(&ruta).unwrap();
+    let g = repo::gasto(&c, 1).unwrap();
+    assert_eq!(g.cargos.to_string(), "5");
+    assert!(g.comprobantes.is_empty() && !g.falta_comprobante);
+    assert!(repo::listar_reglas(&c).unwrap().is_empty());
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -83,6 +83,12 @@ pub fn fila(g: &GastoVista) -> Fila {
     if !g.gasto.cargos.is_zero() {
         et.push(format!("Incluye {} de cargos", formatear(g.gasto.cargos)));
     }
+    match g.gasto.comprobantes.len() {
+        0 if g.gasto.falta_comprobante => et.insert(0, "Falta comprobante".into()),
+        0 => {}
+        1 => et.push("1 comprobante".into()),
+        n => et.push(format!("{n} comprobantes")),
+    }
     if g.gasto.recurrente_id.is_some() {
         et.push("Se repite cada mes".into());
     }
@@ -105,6 +111,7 @@ pub fn fila(g: &GastoVista) -> Fila {
         }),
         tipo: tipo_estado(g),
         periodo: s(&g.periodo),
+        comprobantes: g.gasto.comprobantes.len() as i32,
     }
 }
 

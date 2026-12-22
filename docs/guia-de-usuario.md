@@ -84,7 +84,7 @@ tabla mes a mes incluye el distintivo.
 Aquí ves todos tus gastos de todos los meses.
 
 - Escribe en **Buscar**. No importan las mayúsculas ni las tildes.
-- Filtra por año, mes, estado, categoría, deuda o tarjeta.
+- Filtra por año, mes, estado, categoría, deuda, tarjeta o comprobante.
 - Haz clic en una fila, o pulsa **Enter** sobre ella, para editarla.
 - Los movimientos aparecen del mes más reciente al más antiguo, de 10 en 10. Abajo de cada lista
   están **Anterior**, **Siguiente** y **Por página** (10, 25 o 50); la elección vale para todas
@@ -93,6 +93,31 @@ Aquí ves todos tus gastos de todos los meses.
 
 ![Movimientos](capturas/movimientos-claro.png)
 ![Editar un gasto](capturas/dialogo-gasto-oscuro.png)
+
+## 4.1. Comprobantes de pago
+
+Guarda la factura, el recibo o el pantallazo de cada pago: PDF, PNG, JPG o WebP, de hasta 25 MB. Un
+pago puede tener varios.
+
+- **Que la app los pida:** en **Ajustes → Comprobantes de pago** elige qué pasa al marcar un pago como
+  pagado. Al principio está en *No pedir*.
+  - *Opcional:* te ofrece adjuntarlo y puedes seguir sin él.
+  - *Obligatorio:* también puedes pulsar **Pagar sin comprobante**, pero el pago queda con la etiqueta
+    **Falta comprobante** hasta que lo adjuntes.
+  - Con **Añadir una excepción** le das su propia regla a una categoría, deuda, tarjeta o suscripción. Si
+    un pago cumple varias, gana la más estricta. Cambiar las reglas no señala pagos anteriores.
+- **Adjuntar en cualquier momento:** abre el pago y usa **Elegir archivo**. Después pulsa **Guardar**.
+- **Encontrarlo rápido:** en **Movimientos**, el filtro **Comprobante** muestra los que lo tienen o los que
+  les falta, y **Buscar** también mira el nombre del archivo. El botón del clip en la fila lo abre.
+- En el pago puedes **ver** el archivo, **guardar una copia** con su nombre original o **quitarlo**.
+
+La app guarda su propia copia en tu equipo: puedes borrar el archivo original. Al quitar un comprobante o
+borrar un pago, el archivo se conserva para poder deshacer. Para liberar ese espacio, usa **Quitar
+archivos sin uso** en Ajustes; eso no se puede deshacer.
+
+![Pedir el comprobante al pagar](capturas/comprobante-cargado.png)
+![Pagos con comprobante](capturas/comprobantes-movimientos.png)
+![Reglas de los comprobantes](capturas/comprobantes-ajustes.png)
 
 ## 5. Deudas
 
@@ -200,6 +225,18 @@ mismo contenido dos veces no duplica datos.
 En **Importar y exportar** puedes guardar todo en `.ods` o en `.csv` para abrirlo en cualquier
 hoja de cálculo. Si importas un `.ods` exportado por Sueldapp, se restauran todos tus datos tal
 como estaban.
+El `.ods` lleva la lista de comprobantes, pero no los archivos. Para guardarlos, usa la copia completa.
+
+### Copia completa
+
+**Guardar copia completa** crea un solo archivo `.zip` con todos tus datos y los comprobantes. Guárdalo en
+una memoria o en otro disco: sirve si se daña el equipo o para pasarte a otro. No tiene contraseña, así que
+cualquiera que lo abra ve tus datos.
+
+**Restaurar una copia** reemplaza todos los datos actuales por los de ese archivo. Antes, la app guarda
+aparte la base que tienes y te dice dónde quedó.
+
+![Copia completa](capturas/comprobantes-datos.png)
 
 ## 11. Avisos
 

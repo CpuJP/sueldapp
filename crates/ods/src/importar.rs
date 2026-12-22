@@ -675,6 +675,8 @@ fn importar_original(
                     fecha_pago: None,
                     recurrente_id: None,
                     cargos: Decimal::ZERO,
+                    comprobantes: vec![],
+                    falta_comprobante: false,
                 },
             )?;
             conteos.gastos += 1;

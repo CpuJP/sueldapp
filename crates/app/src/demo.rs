@@ -2,8 +2,10 @@
 //! Solo se crean si la base está vacía. Nunca usar con la base real.
 
 use std::str::FromStr;
+use sueldapp_almacen::archivos::Carpeta;
 use sueldapp_almacen::repo::{self, Catalogo};
 use sueldapp_almacen::{Connection, Resultado};
+use sueldapp_dominio::comprobantes::{Ambito, Regla};
 use sueldapp_dominio::{
     Cargo, Decimal, Deuda, Gasto, Ingreso, Mes, Recurrente, Tarjeta, TipoCargo,
 };
@@ -15,7 +17,24 @@ fn d(s: &str) -> Decimal {
 /// Concepto, monto, estado, categoría, deuda, tarjeta.
 type FilaDemo<'a> = (String, &'a str, i64, Option<i64>, Option<i64>, Option<i64>);
 
-pub fn sembrar(c: &Connection) -> Resultado<()> {
+/// Un recibo inventado: papel blanco con renglones grises y un sello verde.
+pub fn recibo() -> Vec<u8> {
+    let imagen = image::RgbImage::from_fn(480, 640, |x, y| {
+        let renglon = (48..432 - y % 7 * 20).contains(&x) && y > 150 && y < 520 && y % 44 < 12;
+        image::Rgb(match (x, y) {
+            (48..=300, 56..=92) => [15, 118, 110],
+            (300..=432, 548..=596) => [34, 160, 90],
+            _ if renglon => [188, 198, 202],
+            _ => [250, 252, 252],
+        })
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    // Escribir en memoria no falla con una imagen de este tamaño; vacío daría un error al guardarlo.
+    let _ = imagen.write_to(&mut png, image::ImageFormat::Png);
+    png.into_inner()
+}
+
+pub fn sembrar(c: &Connection, carpeta: &Carpeta) -> Resultado<()> {
     if !repo::listar_meses(c)?.is_empty() {
         return Ok(());
     }
@@ -193,7 +212,9 @@ pub fn sembrar(c: &Connection) -> Resultado<()> {
         {
             let periodo = repo::mes(c, m)?;
             let recurrente_id = movil.filter(|_| concepto == "Internet y móvil");
-            repo::guardar_gasto(
+            // Un pago con su recibo y otro al que le falta.
+            let de_tarjeta = tarjeta_id.is_some();
+            let g = repo::guardar_gasto(
                 c,
                 &Gasto {
                     id: None,
@@ -215,9 +236,18 @@ pub fn sembrar(c: &Connection) -> Resultado<()> {
                         .map(|dia| format!("{}-{:02}-{dia}", periodo.anio, periodo.mes)),
                     recurrente_id,
                     cargos: Decimal::ZERO,
+                    comprobantes: vec![],
+                    falta_comprobante: de_tarjeta && mes == 8,
                 },
             )?;
+            if let Some(id) = g.id.filter(|_| de_tarjeta && mes == 9) {
+                let x = carpeta.guardar_lectura(&recibo()[..], "Recibo Tarjeta Azul.png")?;
+                repo::poner_comprobantes(c, id, &[x])?;
+            }
         }
+    }
+    if let Some(id) = tarjeta {
+        repo::poner_regla(c, Ambito::Tarjeta(id), Some(Regla::Obligatorio))?;
     }
     Ok(())
 }
