@@ -11,7 +11,7 @@ use std::io::Write;
 use std::str::FromStr;
 use sueldapp_almacen::repo::{self, Catalogo};
 use sueldapp_dominio::calculos::totales_mes;
-use sueldapp_dominio::{Decimal, Deuda, Gasto, Ingreso, Recurrente, Tarjeta};
+use sueldapp_dominio::{Cargo, Decimal, Deuda, Gasto, Ingreso, Recurrente, Tarjeta, TipoCargo};
 
 /// Hoja marcadora de una exportación de Sueldapp.
 const MARCA: &str = "Sueldapp";
@@ -223,6 +223,27 @@ pub fn tablas(c: &Connection) -> Result<Vec<Tabla>, Error> {
                 .collect(),
         },
         Tabla {
+            nombre: "Cargos",
+            encabezados: vec!["deuda_id", "tarjeta_id", "tipo", "nombre", "monto", "cada"],
+            filas: deudas
+                .iter()
+                .map(|d| (d.id, None, &d.cargos))
+                .chain(tarjetas.iter().map(|t| (None, t.id, &t.cargos)))
+                .flat_map(|(deuda, tarjeta, cargos)| {
+                    cargos.iter().map(move |x| {
+                        fila![
+                            deuda,
+                            tarjeta,
+                            x.tipo.clave(),
+                            x.nombre.clone(),
+                            x.monto,
+                            i64::from(x.cada)
+                        ]
+                    })
+                })
+                .collect(),
+        },
+        Tabla {
             nombre: "Recurrentes",
             encabezados: vec![
                 "id",
@@ -272,6 +293,7 @@ pub fn tablas(c: &Connection) -> Result<Vec<Tabla>, Error> {
                 "origen",
                 "fecha_pago",
                 "recurrente_id",
+                "cargos",
                 "anio",
                 "mes",
                 "estado",
@@ -299,6 +321,7 @@ pub fn tablas(c: &Connection) -> Result<Vec<Tabla>, Error> {
                         g.origen.clone(),
                         g.fecha_pago.clone(),
                         g.recurrente_id,
+                        g.cargos,
                         i64::from(a),
                         i64::from(m)
                     ];
@@ -554,9 +577,27 @@ pub fn restaurar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<()
         )?;
         conteos.meses += 1;
     }
+    // Las exportaciones anteriores a la 0.8.0 no traen esta hoja.
+    let mut cargos: Vec<(Option<i64>, Option<i64>, Cargo)> = Vec::new();
+    if hojas.iter().any(|h| h.nombre == "Cargos") {
+        for f in leer("Cargos")? {
+            let cargo = Cargo {
+                tipo: TipoCargo::de_clave(&f.txt("tipo")).ok_or_else(|| {
+                    Error::Formato(format!("Tipo inválido en Cargos: {}", f.txt("tipo")))
+                })?,
+                nombre: f.txt("nombre"),
+                monto: f.dec("monto")?.unwrap_or_default(),
+                cada: u32::try_from(f.req("cada")?)
+                    .map_err(|_| Error::Formato("Valor inválido en la columna cada.".into()))?,
+            };
+            cargo.validar()?;
+            cargos.push((f.entero("deuda_id")?, f.entero("tarjeta_id")?, cargo));
+        }
+    }
     for f in leer("Deudas")? {
+        let id = f.req("id")?;
         let d = Deuda {
-            id: Some(f.req("id")?),
+            id: Some(id),
             nombre: f.txt("nombre"),
             total: f.dec("total")?,
             ajuste: f.dec("ajuste")?.unwrap_or_default(),
@@ -576,6 +617,11 @@ pub fn restaurar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<()
                 let (a, m) = p.split_once('-')?;
                 Some((a.parse().ok()?, m.parse().ok()?))
             }),
+            cargos: cargos
+                .iter()
+                .filter(|x| x.0 == Some(id))
+                .map(|x| x.2.clone())
+                .collect(),
         };
         repo::restaurar_deuda(c, &d, &[])?;
         log(format!("Deudas!{}", d.nombre), "deuda".into());
@@ -585,14 +631,20 @@ pub fn restaurar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<()
         let dia = |k: &str| -> Result<Option<u8>, Error> {
             Ok(f.entero(k)?.and_then(|d| u8::try_from(d).ok()))
         };
+        let id = f.req("id")?;
         let t = Tarjeta {
-            id: Some(f.req("id")?),
+            id: Some(id),
             nombre: f.txt("nombre"),
             cupo: f.dec("cupo")?,
             saldo: f.dec("saldo")?,
             dia_corte: dia("dia_corte")?,
             dia_pago: dia("dia_pago")?,
             origen: f.txt_opc("origen"),
+            cargos: cargos
+                .iter()
+                .filter(|x| x.1 == Some(id))
+                .map(|x| x.2.clone())
+                .collect(),
         };
         repo::restaurar_tarjeta(c, &t, &[])?;
         conteos.tarjetas += 1;
@@ -636,6 +688,7 @@ pub fn restaurar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<()
             // Las exportaciones anteriores no traen esta columna.
             fecha_pago: f.txt_opc("fecha_pago"),
             recurrente_id: f.entero("recurrente_id")?,
+            cargos: f.dec("cargos")?.unwrap_or_default(),
         };
         g.validar()?;
         repo::restaurar_gasto(c, &g)?;

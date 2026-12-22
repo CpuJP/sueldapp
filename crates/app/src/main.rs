@@ -111,8 +111,10 @@ fn main() -> Result<(), slint::PlatformError> {
 fn conectar(ui: &Ventana, est: &Est) {
     ui.global::<Util>()
         .on_formatear_monto(|t| mascara::formatear_entrada(&t).into());
-    ui.global::<Util>()
-        .on_plan_deuda(|t, n, i, anual| vistas::vista_previa_plan(&t, &n, &i, anual).into());
+    ui.global::<Util>().on_plan_deuda(|t, n, i, anual, cargos| {
+        let cargos = cargos.parse().unwrap_or_default();
+        vistas::vista_previa_plan(&t, &n, &i, anual, cargos).into()
+    });
 
     let app = ui.global::<App>();
     app.on_navegar(cb!(ui, est, |u, e, i| acciones::navegar(u, e, i)));
@@ -137,6 +139,13 @@ fn conectar(ui: &Ventana, est: &Est) {
     f.on_guardar(con(ui, est, acciones::guardar));
     f.on_borrar(con(ui, est, acciones::borrar));
     f.on_cancelar(con(ui, est, acciones::cerrar_form));
+    f.on_anadir_cargo(cb!(ui, est, |u, _e, seguro| acciones::anadir_cargo(
+        u, seguro
+    )));
+    f.on_quitar_cargo(cb!(ui, est, |u, _e, seguro, i| acciones::quitar_cargo(
+        u, seguro, i
+    )));
+    f.on_cargos_cambiados(con(ui, est, |u, _| acciones::cargos_cambiados(u)));
     let cf = ui.global::<Confirmar>();
     cf.on_si(con(ui, est, acciones::confirmar_si));
     cf.on_no(con(ui, est, |ui, e| {

@@ -3,12 +3,23 @@
 use std::io::Cursor;
 use std::str::FromStr;
 use sueldapp_almacen::repo;
-use sueldapp_dominio::{Decimal, Deuda, Gasto, Ingreso, Mes, Recurrente, Tarjeta};
+use sueldapp_dominio::{
+    Cargo, Decimal, Deuda, Gasto, Ingreso, Mes, Recurrente, Tarjeta, TipoCargo,
+};
 use sueldapp_ods::escritura::{escribir_ods, tablas};
 use sueldapp_ods::importar::importar_bytes;
 
 fn d(s: &str) -> Decimal {
     Decimal::from_str(s).unwrap()
+}
+
+fn cargo(tipo: TipoCargo, nombre: &str, monto: &str, cada: u32) -> Cargo {
+    Cargo {
+        tipo,
+        nombre: nombre.into(),
+        monto: d(monto),
+        cada,
+    }
 }
 
 fn base_con_datos() -> sueldapp_almacen::Connection {
@@ -39,6 +50,7 @@ fn base_con_datos() -> sueldapp_almacen::Connection {
             interes: Some(d("2.1")),
             interes_anual: false,
             primera: Some((2026, 11)),
+            cargos: vec![cargo(TipoCargo::Seguro, "Vida & <hogar>", "8000.5", 1)],
         },
     )
     .unwrap()
@@ -53,6 +65,11 @@ fn base_con_datos() -> sueldapp_almacen::Connection {
             dia_corte: Some(15),
             dia_pago: None,
             origen: None,
+            cargos: vec![
+                cargo(TipoCargo::Manejo, "Cuota de manejo", "25000", 3),
+                cargo(TipoCargo::Comision, "Avance", "6900", 0),
+                cargo(TipoCargo::Comision, "Retiro", "7000", 0),
+            ],
         },
     )
     .unwrap()
@@ -100,6 +117,7 @@ fn base_con_datos() -> sueldapp_almacen::Connection {
                 origen: None,
                 fecha_pago: (i == 0).then(|| "2026-11-23".to_string()),
                 recurrente_id: if i == 1 { plan } else { None },
+                cargos: if i == 1 { d("0.5") } else { d("0") },
             },
         )
         .unwrap();
@@ -171,21 +189,19 @@ fn exportar_e_importar_conserva_todo() {
     );
 }
 
-/// Una exportación de la 0.6.0 no trae la hoja de suscripciones ni su columna en Gastos.
+/// Una exportación de la 0.6.0 no trae las hojas de suscripciones y cargos ni sus columnas en Gastos.
 #[test]
-fn restaura_una_exportacion_sin_suscripciones() {
+fn restaura_una_exportacion_sin_suscripciones_ni_cargos() {
     let original = base_con_datos();
     let mut t = tablas(&original).unwrap();
-    t.retain(|x| x.nombre != "Recurrentes");
+    t.retain(|x| !["Recurrentes", "Cargos"].contains(&x.nombre));
     let g = t.iter_mut().find(|x| x.nombre == "Gastos").unwrap();
-    let i = g
-        .encabezados
-        .iter()
-        .position(|e| *e == "recurrente_id")
-        .unwrap();
-    g.encabezados.remove(i);
-    for f in &mut g.filas {
-        f.remove(i);
+    for columna in ["recurrente_id", "cargos"] {
+        let i = g.encabezados.iter().position(|e| *e == columna).unwrap();
+        g.encabezados.remove(i);
+        for f in &mut g.filas {
+            f.remove(i);
+        }
     }
     let mut bytes = Cursor::new(Vec::new());
     escribir_ods(&t, &mut bytes).unwrap();
@@ -193,6 +209,8 @@ fn restaura_una_exportacion_sin_suscripciones() {
     let inf = importar_bytes(&mut nueva, "export.ods", bytes.get_ref(), false).unwrap();
     assert!(inf.ok, "{}", inf.resumen());
     assert!(repo::listar_recurrentes(&nueva).unwrap().is_empty());
+    assert!(repo::listar_deudas(&nueva).unwrap()[0].cargos.is_empty());
+    assert!(repo::listar_tarjetas(&nueva).unwrap()[0].cargos.is_empty());
     assert_eq!(repo::todos_gastos(&nueva).unwrap().len(), 3);
 }
 

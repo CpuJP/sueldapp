@@ -6,14 +6,16 @@ use std::collections::{HashMap, HashSet};
 use sueldapp_almacen::repo::{self, Catalogo, MesCompleto};
 use sueldapp_almacen::Connection;
 use sueldapp_dominio::calculos::{
-    costo_mensual, estado_espera_pago, estado_mes, saldo_deuda, saldo_tarjeta, situacion_mes,
-    sumar, totales_mes, Cuota, EstadoMes, ResumenEstados, SituacionMes, TotalesMes,
+    cargos_al_anio, cargos_al_mes, costo_mensual, estado_espera_pago, estado_mes, saldo_deuda,
+    saldo_tarjeta, situacion_mes, sumar, totales_mes, Cuota, EstadoMes, ResumenEstados,
+    SituacionMes, TotalesMes,
 };
 use sueldapp_dominio::formato::{dias_entre, formatear, formatear_fecha, leer_monto};
 use sueldapp_dominio::paginacion::{paginar, Direccion};
 use sueldapp_dominio::texto::{contiene, normalizar};
 use sueldapp_dominio::{
-    Decimal, Deuda, Estado, Gasto, Ingreso, Item, Mes, Periodo, Recurrente, Tarjeta, NOMBRES_MES,
+    Cargo, Decimal, Deuda, Estado, Gasto, Ingreso, Item, Mes, Periodo, Recurrente, Tarjeta,
+    TipoCargo, NOMBRES_MES,
 };
 
 type R<T> = Result<T, String>;
@@ -683,11 +685,12 @@ pub fn guardar_gasto(c: &Connection, gasto: GastoEntrada) -> R<GastoVista> {
         .map(|id| repo::gasto(c, id))
         .transpose()
         .map_err(e)?;
+    let monto = leer_monto(&gasto.monto).map_err(e)?;
     let g = Gasto {
         id: gasto.id,
         mes_id: mes_id(c, gasto.anio, gasto.mes)?,
         concepto: gasto.concepto,
-        monto: leer_monto(&gasto.monto).map_err(e)?,
+        monto,
         estado_id: gasto.estado_id,
         categoria_id: gasto.categoria_id,
         deuda_id: gasto.deuda_id,
@@ -695,12 +698,17 @@ pub fn guardar_gasto(c: &Connection, gasto: GastoEntrada) -> R<GastoVista> {
         // El desglose de la hoja solo vale mientras el monto no cambie.
         desglose: previo
             .as_ref()
-            .filter(|p| leer_monto(&gasto.monto).is_ok_and(|m| m == p.monto))
+            .filter(|p| p.monto == monto)
             .and_then(|p| p.desglose.clone()),
         nota: gasto.nota,
         fuera_de_bloque: gasto.fuera_de_bloque,
         orden: previo.as_ref().map(|p| p.orden).unwrap_or(i64::MAX / 2),
         recurrente_id: previo.as_ref().and_then(|p| p.recurrente_id),
+        // Los cargos son de la cuota de esa deuda: en otra, o sin deuda, ya no valen.
+        cargos: previo
+            .as_ref()
+            .filter(|p| p.deuda_id == gasto.deuda_id)
+            .map_or(Decimal::ZERO, |p| p.cargos.min(monto)),
         origen: previo.and_then(|p| p.origen),
         fecha_pago: sueldapp_dominio::formato::leer_fecha(&gasto.fecha_pago).map_err(e)?,
     };
@@ -756,6 +764,86 @@ pub fn restaurar_ingreso(c: &Connection, ingreso: Ingreso) -> R<Ingreso> {
     repo::restaurar_ingreso(c, &ingreso).map_err(e)
 }
 
+// ---------- Cargos del banco ----------
+
+/// Una fila del formulario, como la escribió la persona.
+pub struct CargoEntrada {
+    pub tipo: TipoCargo,
+    pub nombre: String,
+    pub monto: String,
+    pub cada: u32,
+}
+
+/// Las filas vacías no cuentan; una cuota de manejo de 0 es no tenerla.
+fn leer_cargos(filas: Vec<CargoEntrada>) -> R<Vec<Cargo>> {
+    let mut v = Vec::new();
+    for f in filas {
+        let nombre = f.nombre.trim().to_string();
+        let manejo = f.tipo == TipoCargo::Manejo;
+        if f.monto.trim().is_empty() {
+            if manejo || nombre.is_empty() {
+                continue;
+            }
+            return Err(format!("Escribe el monto de «{nombre}»."));
+        }
+        let monto = leer_monto(&f.monto).map_err(e)?;
+        if !(manejo && monto.is_zero()) {
+            v.push(Cargo {
+                tipo: f.tipo,
+                nombre,
+                monto,
+                cada: f.cada,
+            });
+        }
+    }
+    Ok(v)
+}
+
+/// Mientras se escribe: cuánto suman las filas con monto, y lo de cada mes para la cuota.
+pub fn vista_previa_cargos(filas: Vec<CargoEntrada>) -> (String, Decimal) {
+    let v: Vec<Cargo> = filas
+        .into_iter()
+        .filter_map(|f| leer_cargos(vec![f]).ok()?.pop())
+        .collect();
+    (texto_cargos(&v), cargos_al_mes(&v))
+}
+
+/// "$ 33.000,00 cada mes · $ 396.000,00 al año". Vacío sin cargos.
+fn texto_cargos(cargos: &[Cargo]) -> String {
+    let (mes, anio) = (cargos_al_mes(cargos), cargos_al_anio(cargos));
+    match (cargos.is_empty(), mes.is_zero(), anio.is_zero()) {
+        (true, ..) => String::new(),
+        (_, _, true) => "Solo por uso o una vez".into(),
+        (_, true, _) => format!("{} al año", formatear(anio)),
+        _ => format!("{} cada mes · {} al año", formatear(mes), formatear(anio)),
+    }
+}
+
+/// Cada cargo con su monto: "Seguro de vida: $ 8.000,00 cada mes · Comisión Avance: …".
+fn detalle_cargos(cargos: &[Cargo]) -> String {
+    let uno = |x: &Cargo| {
+        let clase = match x.tipo {
+            TipoCargo::Manejo => "",
+            TipoCargo::Comision => "Comisión ",
+            TipoCargo::Seguro => "Seguro ",
+        };
+        // Sin repetir la palabra si el nombre ya empieza por ella.
+        let clase = if normalizar(&x.nombre).starts_with(normalizar(clase).trim()) {
+            ""
+        } else {
+            clase
+        };
+        let cada = match x.cada {
+            1 => "cada mes",
+            3 => "cada 3 meses",
+            12 => "cada año",
+            _ => "por uso o una vez",
+        };
+        format!("{clase}{}: {} {cada}", x.nombre, formatear(x.monto))
+    };
+    cargos.iter().map(uno).collect::<Vec<_>>().join(" · ")
+}
+
 // ---------- Deudas ----------
 
 pub struct DeudaVista {
@@ -769,6 +857,9 @@ pub struct DeudaVista {
     pub fin_estimado: Option<String>,
     /// "Cuota de $ … · Intereses $ …" cuando la deuda tiene interés.
     pub plan_texto: Option<String>,
+    /// Lo que suman los cargos y lo ya pagado en ellos; vacío si no tiene.
+    pub cargos_texto: String,
+    pub cargos_detalle: String,
     pub cuotas: Vec<GastoVista>,
 }
 
@@ -777,16 +868,25 @@ pub fn texto_plan(d: &Deuda) -> Option<String> {
     let plan = d.plan();
     let (total, a_pagar) = (d.total?, d.total_a_pagar()?);
     let cuota = *plan.first()?;
-    Some(if a_pagar > total {
+    let cargos = cargos_al_mes(&d.cargos);
+    let mut t = format!("Cuota de {}", formatear(cuota + cargos));
+    if !cargos.is_zero() {
+        t += &format!(", con {} de cargos", formatear(cargos));
+    }
+    t += &if a_pagar > total {
         format!(
-            "Cuota de {} · Total a pagar {} · Intereses {}",
-            formatear(cuota),
+            " · Total a pagar {} · Intereses {}",
             formatear(a_pagar),
             formatear(a_pagar - total)
         )
     } else {
-        format!("Cuota de {} · Sin intereses", formatear(cuota))
-    })
+        " · Sin intereses".into()
+    };
+    if !cargos.is_zero() {
+        let todos = cargos * Decimal::from(plan.len());
+        t += &format!(" · Cargos aparte {}", formatear(todos));
+    }
+    Some(t)
 }
 
 /// Porcentaje escrito por la persona: "2,1", "1.875" o "26,82".
@@ -797,7 +897,14 @@ fn leer_porcentaje(texto: &str) -> R<Decimal> {
 }
 
 /// Vista previa del formulario de deuda, a partir de lo que va escribiendo la persona.
-pub fn vista_previa_plan(total: &str, cuotas: &str, interes: &str, anual: bool) -> String {
+/// `cargos`: lo que suman los de cada mes.
+pub fn vista_previa_plan(
+    total: &str,
+    cuotas: &str,
+    interes: &str,
+    anual: bool,
+    cargos: Decimal,
+) -> String {
     let d = Deuda {
         id: None,
         nombre: String::new(),
@@ -810,6 +917,12 @@ pub fn vista_previa_plan(total: &str, cuotas: &str, interes: &str, anual: bool) 
         interes: leer_porcentaje(interes).ok(),
         interes_anual: anual,
         primera: None,
+        cargos: vec![Cargo {
+            tipo: TipoCargo::Seguro,
+            nombre: String::new(),
+            monto: cargos,
+            cada: 1,
+        }],
     };
     texto_plan(&d).unwrap_or_default()
 }
@@ -828,13 +941,27 @@ pub fn listar_deudas(c: &Connection) -> R<Vec<DeudaVista>> {
         let cuotas: Vec<Cuota> = propias
             .iter()
             .map(|g| Cuota {
-                monto: g.monto,
+                monto: g.monto - g.cargos,
                 pagada: ctx.pagado(g.estado_id),
                 periodo: ctx.periodo(g.mes_id),
             })
             .collect();
         let s = saldo_deuda(d.total_a_pagar(), d.ajuste, &cuotas, d.cuotas);
+        let en_cargos: Decimal = propias
+            .iter()
+            .filter(|g| ctx.pagado(g.estado_id))
+            .map(|g| g.cargos)
+            .sum();
+        let mut cargos_texto = texto_cargos(&d.cargos);
+        if !en_cargos.is_zero() {
+            if !cargos_texto.is_empty() {
+                cargos_texto += " · ";
+            }
+            cargos_texto += &format!("Ya pagaste {}", formatear(en_cargos));
+        }
         v.push(DeudaVista {
+            cargos_texto,
+            cargos_detalle: detalle_cargos(&d.cargos),
             total_texto: d.total_a_pagar().map(formatear),
             plan_texto: d.interes.filter(|i| !i.is_zero()).and(texto_plan(&d)),
             pagado: monto(s.pagado),
@@ -873,20 +1000,91 @@ pub struct DeudaEntrada {
     pub interes_anual: bool,
     /// Crear las cuotas que falten desde la primera.
     pub crear_cuotas: bool,
+    pub cargos: Vec<CargoEntrada>,
 }
 
-/// Guarda la deuda y, si se pide, crea las cuotas que falten. Devuelve los ids de las cuotas creadas.
-pub fn guardar_deuda(c: &Connection, deuda: DeudaEntrada) -> R<(Deuda, Vec<i64>)> {
+/// Lo que cambió al guardar una deuda.
+pub struct CambioDeuda {
+    previa: Option<Deuda>,
+    /// Ids de las cuotas creadas.
+    pub creadas: Vec<i64>,
+    /// Cuotas pendientes a las que les cambió la parte de cargos, como estaban.
+    pub actualizadas: Vec<Gasto>,
+}
+
+/// Guarda la deuda, lleva los cargos nuevos a sus cuotas pendientes desde `hoy` (mes actual) y, si se
+/// pide, crea las cuotas que falten.
+pub fn guardar_deuda(c: &Connection, deuda: DeudaEntrada, hoy: Periodo) -> R<(Deuda, CambioDeuda)> {
     let tx = c.unchecked_transaction().map_err(e)?;
     let crear = deuda.crear_cuotas;
-    let d = guardar_solo_deuda(&tx, deuda)?;
+    let previa = deuda
+        .id
+        .map(|id| repo::deuda(&tx, id))
+        .transpose()
+        .map_err(e)?;
+    let deuda = guardar_solo_deuda(&tx, deuda)?;
+    let actualizadas = match &previa {
+        Some(p) => actualizar_cargos(&tx, p, &deuda, hoy)?,
+        None => Vec::new(),
+    };
     let creadas = if crear {
-        crear_cuotas(&tx, &d)?
+        crear_cuotas(&tx, &deuda)?
     } else {
         Vec::new()
     };
     tx.commit().map_err(e)?;
-    Ok((d, creadas))
+    let cambio = CambioDeuda {
+        previa,
+        creadas,
+        actualizadas,
+    };
+    Ok((deuda, cambio))
+}
+
+/// Quita las cuotas creadas y, si cambiaron las pendientes, las deja como estaban junto con la deuda.
+pub fn deshacer_deuda(c: &Connection, x: CambioDeuda) -> R<()> {
+    let tx = c.unchecked_transaction().map_err(e)?;
+    for id in &x.creadas {
+        repo::borrar_gasto(&tx, *id).map_err(e)?;
+    }
+    if let (Some(p), false) = (&x.previa, x.actualizadas.is_empty()) {
+        repo::guardar_deuda(&tx, p).map_err(e)?;
+    }
+    for g in &x.actualizadas {
+        repo::guardar_gasto(&tx, g).map_err(e)?;
+    }
+    tx.commit().map_err(e)
+}
+
+/// Cambia la parte de cargos de las cuotas pendientes desde este mes. Solo toca las que siguen el
+/// plan de la deuda: una cuota con otro monto la escribió la persona. Devuelve cómo estaban.
+fn actualizar_cargos(c: &Connection, antes: &Deuda, ahora: &Deuda, hoy: Periodo) -> R<Vec<Gasto>> {
+    let (viejos, nuevos) = (cargos_al_mes(&antes.cargos), cargos_al_mes(&ahora.cargos));
+    if viejos == nuevos {
+        return Ok(Vec::new());
+    }
+    let ctx = Contexto::cargar(c)?;
+    let mut plan = antes.plan();
+    plan.extend(ahora.plan());
+    let mut cambiadas = Vec::new();
+    for g in repo::todos_gastos(c).map_err(e)? {
+        let base = g.monto - g.cargos;
+        if g.deuda_id != ahora.id
+            || !ctx.espera_pago(g.estado_id)
+            || ctx.periodo(g.mes_id) < hoy
+            || g.cargos != viejos
+            || !plan.contains(&base)
+        {
+            continue;
+        }
+        let mut n = g.clone();
+        n.cargos = nuevos;
+        n.monto = base + nuevos;
+        n.desglose = None;
+        repo::guardar_gasto(c, &n).map_err(e)?;
+        cambiadas.push(g);
+    }
+    Ok(cambiadas)
 }
 
 /// Estado con el que nacen los pagos que crea la app.
@@ -903,7 +1101,8 @@ fn estado_pendiente(c: &Connection, ctx: &Contexto) -> R<i64> {
 }
 
 /// Cuotas que faltan entre la primera y la última: una por mes, sin tocar los meses que ya tienen
-/// una cuota de esta deuda. El monto sale del plan o, sin total, de la cuota ya registrada.
+/// una cuota de esta deuda. El monto sale del plan más los cargos de cada mes o, sin total, de la
+/// cuota ya registrada.
 fn crear_cuotas(c: &Connection, d: &Deuda) -> R<Vec<i64>> {
     let (Some(n), Some((a, m)), Some(id)) = (d.cuotas, d.primera, d.id) else {
         return Ok(Vec::new());
@@ -917,6 +1116,7 @@ fn crear_cuotas(c: &Connection, d: &Deuda) -> R<Vec<i64>> {
     let ocupados: HashSet<Periodo> = propias.iter().map(|g| ctx.periodo(g.mes_id)).collect();
     let plan = d.plan();
     let modelo = propias.first();
+    let al_mes = cargos_al_mes(&d.cargos);
     let estado = estado_pendiente(c, &ctx)?;
     let mut creadas = Vec::new();
     for k in 0..n {
@@ -925,10 +1125,10 @@ fn crear_cuotas(c: &Connection, d: &Deuda) -> R<Vec<i64>> {
         if ocupados.contains(&periodo) {
             continue;
         }
-        let monto = plan
+        let (monto, cargos) = plan
             .get(k as usize)
-            .copied()
-            .or(modelo.map(|g| g.monto))
+            .map(|cuota| (*cuota + al_mes, al_mes))
+            .or(modelo.map(|g| (g.monto, g.cargos)))
             .ok_or(
                 "Para crear las cuotas escribe el total de la deuda o registra la primera cuota.",
             )?;
@@ -950,6 +1150,7 @@ fn crear_cuotas(c: &Connection, d: &Deuda) -> R<Vec<i64>> {
                 origen: None,
                 fecha_pago: None,
                 recurrente_id: None,
+                cargos,
             },
         )
         .map_err(e)?;
@@ -994,6 +1195,7 @@ fn guardar_solo_deuda(c: &Connection, deuda: DeudaEntrada) -> R<Deuda> {
                     m,
                 )),
             },
+            cargos: leer_cargos(deuda.cargos)?,
         };
     repo::guardar_deuda(c, &d).map_err(e)
 }
@@ -1296,6 +1498,7 @@ fn crear_pagos(c: &Connection, r: &Recurrente, hoy: Periodo) -> R<(Vec<i64>, Vec
                 origen: None,
                 fecha_pago: r.fecha_pago(periodo),
                 recurrente_id: r.id,
+                cargos: Decimal::ZERO,
             },
         )
         .map_err(e)?;
@@ -1364,6 +1567,9 @@ pub struct TarjetaVista {
     pub disponible: Option<Monto>,
     pub total_pagado: Monto,
     pub pagos_registrados: usize,
+    /// Lo que suman los cargos; vacío si no tiene.
+    pub cargos_texto: String,
+    pub cargos_detalle: String,
     pub pagos: Vec<GastoVista>,
 }
 
@@ -1388,6 +1594,8 @@ pub fn listar_tarjetas(c: &Connection) -> R<Vec<TarjetaVista>> {
             .collect();
         let s = saldo_tarjeta(&t, &pagos);
         v.push(TarjetaVista {
+            cargos_texto: texto_cargos(&t.cargos),
+            cargos_detalle: detalle_cargos(&t.cargos),
             cupo_texto: t.cupo.map(formatear),
             saldo_texto: t.saldo.map(formatear),
             disponible: s.disponible.map(monto),
@@ -1407,12 +1615,14 @@ pub struct TarjetaEntrada {
     pub saldo: Option<String>,
     pub dia_corte: Option<u8>,
     pub dia_pago: Option<u8>,
+    pub cargos: Vec<CargoEntrada>,
 }
 
 pub fn guardar_tarjeta(c: &Connection, tarjeta: TarjetaEntrada) -> R<Tarjeta> {
+    let tx = c.unchecked_transaction().map_err(e)?;
     let previo = tarjeta
         .id
-        .map(|id| repo::tarjeta(c, id))
+        .map(|id| repo::tarjeta(&tx, id))
         .transpose()
         .map_err(e)?;
     let t = Tarjeta {
@@ -1423,8 +1633,11 @@ pub fn guardar_tarjeta(c: &Connection, tarjeta: TarjetaEntrada) -> R<Tarjeta> {
         dia_corte: tarjeta.dia_corte,
         dia_pago: tarjeta.dia_pago,
         origen: previo.and_then(|p| p.origen),
+        cargos: leer_cargos(tarjeta.cargos)?,
     };
-    repo::guardar_tarjeta(c, &t).map_err(e)
+    let t = repo::guardar_tarjeta(&tx, &t).map_err(e)?;
+    tx.commit().map_err(e)?;
+    Ok(t)
 }
 
 pub fn borrar_tarjeta(c: &Connection, id: i64) -> R<Borrado<Tarjeta>> {
@@ -1661,7 +1874,7 @@ pub fn tablero(c: &Connection, desde: Option<(i32, u32)>, hasta: Option<(i32, u3
             .iter()
             .filter(|g| g.deuda_id.is_some() && g.deuda_id == d.id)
             .map(|g| Cuota {
-                monto: g.monto,
+                monto: g.monto - g.cargos,
                 pagada: ctx.pagado(g.estado_id),
                 periodo: ctx.periodo(g.mes_id),
             })
@@ -2006,8 +2219,13 @@ mod tests {
             interes: "2".into(),
             interes_anual: false,
             crear_cuotas: crear,
+            cargos: vec![],
         };
-        let (d, creadas) = guardar_deuda(&c, entrada(None, false)).unwrap();
+        let guardar = |x| {
+            let (d, cambio) = guardar_deuda(&c, x, (2026, 11)).unwrap();
+            (d, cambio.creadas)
+        };
+        let (d, creadas) = guardar(entrada(None, false));
         assert!(creadas.is_empty());
         // La primera cuota ya la registró la persona, con otro monto: se respeta.
         let mut primera = gasto(&c, "Reloj - Cuota 1", "100.000", 11, d.id).gasto;
@@ -2017,7 +2235,7 @@ mod tests {
             .and_then(|x| x.id);
         repo::guardar_gasto(&c, &primera).unwrap();
 
-        let (d, creadas) = guardar_deuda(&c, entrada(d.id, true)).unwrap();
+        let (d, creadas) = guardar(entrada(d.id, true));
         assert_eq!(creadas.len(), 11);
         let cuotas: Vec<Gasto> = repo::todos_gastos(&c)
             .unwrap()
@@ -2037,14 +2255,14 @@ mod tests {
             .unwrap();
         assert_eq!(repo::mes(&c, ultima.mes_id).unwrap().mes, 10);
         // Volver a guardar no duplica nada.
-        assert!(guardar_deuda(&c, entrada(d.id, true)).unwrap().1.is_empty());
+        assert!(guardar(entrada(d.id, true)).1.is_empty());
         // Lo que se paga al final incluye los intereses.
         let v = listar_deudas(&c).unwrap();
         let t = v[0].total_texto.clone().unwrap();
         assert!(t.starts_with("$ 1.134."), "{t}");
         assert!(v[0].plan_texto.clone().unwrap().contains("Intereses"));
         assert_eq!(
-            vista_previa_plan("1.000.000", "12", "26,82", true)
+            vista_previa_plan("1.000.000", "12", "26,82", true, Decimal::ZERO)
                 .split(" · ")
                 .next()
                 .unwrap(),
@@ -2053,7 +2271,7 @@ mod tests {
         // El interés admite más de dos decimales y coma o punto.
         assert_eq!(leer_porcentaje(" 1,875 ").unwrap(), Decimal::new(1875, 3));
         assert!(leer_porcentaje("dos").is_err());
-        assert_eq!(vista_previa_plan("", "12", "2", false), "");
+        assert_eq!(vista_previa_plan("", "12", "2", false, Decimal::ZERO), "");
     }
 
     #[test]
@@ -2074,7 +2292,9 @@ mod tests {
                 interes: String::new(),
                 interes_anual: false,
                 crear_cuotas: false,
+                cargos: vec![],
             },
+            (2026, 9),
         )
         .unwrap()
         .0;
@@ -2265,5 +2485,165 @@ mod tests {
             assert!(guardar_recurrente(&c, mala, (2026, 12)).is_err());
         }
         assert!(foto(&c).0.is_empty() && foto(&c).1.is_empty());
+    }
+
+    #[test]
+    fn cargos_en_las_cuotas_sin_bajar_la_deuda() {
+        let c = abrir_memoria().unwrap();
+        let seguro = |nombre: &str, monto: &str, cada| CargoEntrada {
+            tipo: TipoCargo::Seguro,
+            nombre: nombre.into(),
+            monto: monto.into(),
+            cada,
+        };
+        let entrada = |id, crear, cargos| DeudaEntrada {
+            id,
+            nombre: "Préstamo".into(),
+            total: Some("1.200.000".into()),
+            ajuste: None,
+            saldada: false,
+            notas: String::new(),
+            cuotas: "4".into(),
+            primera_mes: 11,
+            primera_anio: "2026".into(),
+            interes: String::new(),
+            interes_anual: false,
+            crear_cuotas: crear,
+            cargos,
+        };
+        let cuotas = || -> Vec<(String, String)> {
+            repo::todos_gastos(&c)
+                .unwrap()
+                .iter()
+                .map(|g| (formatear(g.monto), formatear(g.cargos)))
+                .collect()
+        };
+        let par = |a: &str, b: &str| (format!("$ {a},00"), format!("$ {b},00"));
+        // Solo los de cada mes entran en la cuota; las filas vacías no cuentan.
+        let hoy = (2026, 12);
+        let filas = vec![
+            seguro("Vida", "8.000", 1),
+            seguro("Incendio", "60.000", 12),
+            seguro(" ", "", 1),
+        ];
+        let (d, x) = guardar_deuda(&c, entrada(None, true, filas), hoy).unwrap();
+        let id = d.id;
+        assert_eq!((d.cargos.len(), x.creadas.len()), (2, 4));
+        assert_eq!(cuotas(), vec![par("308.000", "8.000"); 4]);
+
+        // Pagar una cuota baja la deuda en lo que no son cargos.
+        let mut g = repo::gasto(&c, x.creadas[1]).unwrap();
+        g.estado_id = 1;
+        repo::guardar_gasto(&c, &g).unwrap();
+        let v = listar_deudas(&c).unwrap().remove(0);
+        assert_eq!(v.pagado.texto, "$ 300.000,00");
+        assert_eq!(v.pendiente.unwrap().texto, "$ 900.000,00");
+        assert_eq!(
+            v.cargos_texto,
+            "$ 8.000,00 cada mes · $ 156.000,00 al año · Ya pagaste $ 8.000,00"
+        );
+        let t = tablero(&c, None, None).unwrap();
+        assert_eq!(t.deuda_pendiente.texto, "$ 900.000,00");
+
+        // Una cuota con otro monto la escribió la persona: se respeta, y conserva sus cargos.
+        let entrada_gasto = |g: &Gasto, monto: &str, deuda_id| GastoEntrada {
+            id: g.id,
+            anio: 2027,
+            mes: 2,
+            concepto: g.concepto.clone(),
+            monto: monto.into(),
+            estado_id: g.estado_id,
+            categoria_id: None,
+            deuda_id,
+            tarjeta_id: None,
+            nota: String::new(),
+            fuera_de_bloque: false,
+            fecha_pago: String::new(),
+        };
+        let g = repo::gasto(&c, x.creadas[3]).unwrap();
+        guardar_gasto(&c, entrada_gasto(&g, "310.000", id)).unwrap();
+
+        // Cambiar el seguro: noviembre ya pasó, diciembre está pagada y febrero se escribió a mano.
+        let antes = (
+            repo::listar_deudas(&c).unwrap(),
+            repo::todos_gastos(&c).unwrap(),
+        );
+        let filas = vec![seguro("Vida", "10.000", 1)];
+        let (_, x) = guardar_deuda(&c, entrada(id, true, filas), hoy).unwrap();
+        assert_eq!((x.creadas.len(), x.actualizadas.len()), (0, 1));
+        assert_eq!(
+            cuotas(),
+            [
+                par("308.000", "8.000"),
+                par("308.000", "8.000"),
+                par("310.000", "10.000"),
+                par("310.000", "8.000"),
+            ]
+        );
+        deshacer_deuda(&c, x).unwrap();
+        let despues = (
+            repo::listar_deudas(&c).unwrap(),
+            repo::todos_gastos(&c).unwrap(),
+        );
+        assert_eq!(antes, despues);
+
+        // Sin deuda, el gasto deja de tener cargos.
+        let g = guardar_gasto(&c, entrada_gasto(&g, "310.000", None)).unwrap();
+        assert!(g.gasto.cargos.is_zero());
+
+        // Falta el monto o el nombre: error claro y nada se guarda.
+        let mal = |f| {
+            guardar_deuda(&c, entrada(id, false, vec![f]), hoy)
+                .err()
+                .unwrap()
+        };
+        assert_eq!(mal(seguro("Vida", "", 1)), "Escribe el monto de «Vida».");
+        assert_eq!(mal(seguro("", "5.000", 1)), "Escribe el nombre del seguro.");
+        assert_eq!(repo::listar_deudas(&c).unwrap(), antes.0);
+        assert_eq!(
+            vista_previa_plan("1.200.000", "4", "", false, Decimal::from(8000)),
+            "Cuota de $ 308.000,00, con $ 8.000,00 de cargos · Sin intereses · Cargos aparte $ 32.000,00"
+        );
+    }
+
+    #[test]
+    fn cargos_de_una_tarjeta() {
+        let c = abrir_memoria().unwrap();
+        let fila = |tipo, nombre: &str, monto: &str, cada| CargoEntrada {
+            tipo,
+            nombre: nombre.into(),
+            monto: monto.into(),
+            cada,
+        };
+        let guardar = |cargos| {
+            guardar_tarjeta(
+                &c,
+                TarjetaEntrada {
+                    id: None,
+                    nombre: "Tarjeta Azul".into(),
+                    cupo: None,
+                    saldo: None,
+                    dia_corte: None,
+                    dia_pago: None,
+                    cargos,
+                },
+            )
+            .unwrap();
+            listar_tarjetas(&c).unwrap().pop().unwrap()
+        };
+        let v = guardar(vec![
+            fila(TipoCargo::Manejo, "Cuota de manejo", "25.000", 3),
+            fila(TipoCargo::Comision, "Avance", "6.900", 0),
+            fila(TipoCargo::Seguro, "Seguro de vida", "8.000", 1),
+        ]);
+        assert_eq!(v.cargos_texto, "$ 8.000,00 cada mes · $ 196.000,00 al año");
+        assert_eq!(
+            v.cargos_detalle,
+            "Cuota de manejo: $ 25.000,00 cada 3 meses · Comisión Avance: $ 6.900,00 por uso o una vez \
+             · Seguro de vida: $ 8.000,00 cada mes"
+        );
+        // Una cuota de manejo de 0 es no tenerla.
+        let v = guardar(vec![fila(TipoCargo::Manejo, "Cuota de manejo", "0", 1)]);
+        assert_eq!((v.tarjeta.cargos.len(), v.cargos_texto.as_str()), (0, ""));
     }
 }

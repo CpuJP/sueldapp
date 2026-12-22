@@ -5,7 +5,7 @@ use crate::vistas::{GastoVista, Monto};
 use crate::{Cifra, Fila, Pagina};
 use slint::{ModelRc, SharedString, VecModel};
 use sueldapp_dominio::calculos::SituacionMes;
-use sueldapp_dominio::formato::formatear_fecha;
+use sueldapp_dominio::formato::{formatear, formatear_fecha};
 use sueldapp_dominio::paginacion::Direccion;
 
 pub fn s(t: impl AsRef<str>) -> SharedString {
@@ -79,6 +79,9 @@ pub fn fila(g: &GastoVista) -> Fila {
     }
     if let Some(t) = &g.tarjeta {
         et.push(format!("Tarjeta: {t}"));
+    }
+    if !g.gasto.cargos.is_zero() {
+        et.push(format!("Incluye {} de cargos", formatear(g.gasto.cargos)));
     }
     if g.gasto.recurrente_id.is_some() {
         et.push("Se repite cada mes".into());

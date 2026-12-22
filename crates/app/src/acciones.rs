@@ -6,15 +6,16 @@ use crate::estado::{
 };
 use crate::notificaciones::{self, Tipo};
 use crate::vistas::{
-    self, DeudaEntrada, GastoEntrada, IngresoEntrada, RecurrenteEntrada, TarjetaEntrada,
+    self, CargoEntrada, DeudaEntrada, GastoEntrada, IngresoEntrada, RecurrenteEntrada,
+    TarjetaEntrada,
 };
-use crate::{p_tablero, pantallas, App, Confirmar, Form, Tema, Ventana};
+use crate::{p_tablero, pantallas, App, CargoFila, Confirmar, Form, Tema, Ventana};
 use slint::{ComponentHandle, Model, Weak};
 use std::cell::RefCell;
 use std::rc::Rc;
 use sueldapp_almacen::repo;
 use sueldapp_dominio::formato::formatear;
-use sueldapp_dominio::{Decimal, Estado as EstadoGasto, Item, NOMBRES_MES};
+use sueldapp_dominio::{Cargo, Decimal, Estado as EstadoGasto, Item, TipoCargo, NOMBRES_MES};
 
 pub type Est = Rc<RefCell<Estado>>;
 
@@ -496,6 +497,105 @@ pub fn abrir_ingreso(ui: &Ventana, est: &Est, id: Option<i64>) {
     }
 }
 
+// ---------- Cargos del banco en el formulario ----------
+
+/// Llena la sección de cargos; queda abierta si hay alguno.
+fn poner_cargos(f: &Form, cargos: &[Cargo]) {
+    let cada = |c: u32| Cargo::CADA.iter().position(|x| *x == c).unwrap_or(0) as i32;
+    let filas = |tipo| {
+        modelo(
+            cargos
+                .iter()
+                .filter(|x| x.tipo == tipo)
+                .map(|x| CargoFila {
+                    nombre: s(&x.nombre),
+                    monto: s(monto_campo(x.monto)),
+                    cada: cada(x.cada),
+                })
+                .collect(),
+        )
+    };
+    let manejo = cargos.iter().find(|x| x.tipo == TipoCargo::Manejo);
+    f.set_manejo(s(manejo.map(|x| monto_campo(x.monto)).unwrap_or_default()));
+    f.set_manejo_cada(manejo.map_or(0, |x| cada(x.cada)));
+    f.set_comisiones(filas(TipoCargo::Comision));
+    f.set_seguros(filas(TipoCargo::Seguro));
+    f.set_cargos_abiertos(!cargos.is_empty());
+    sumar_cargos(f);
+}
+
+fn cargos_del_form(f: &Form) -> Vec<CargoEntrada> {
+    let entrada = |tipo, x: CargoFila| CargoEntrada {
+        tipo,
+        nombre: x.nombre.to_string(),
+        monto: x.monto.to_string(),
+        cada: Cargo::CADA.get(x.cada as usize).copied().unwrap_or(1),
+    };
+    let manejo = CargoFila {
+        nombre: s("Cuota de manejo"),
+        monto: f.get_manejo(),
+        cada: f.get_manejo_cada(),
+    };
+    std::iter::once(entrada(TipoCargo::Manejo, manejo))
+        .chain(
+            f.get_comisiones()
+                .iter()
+                .map(|x| entrada(TipoCargo::Comision, x)),
+        )
+        .chain(
+            f.get_seguros()
+                .iter()
+                .map(|x| entrada(TipoCargo::Seguro, x)),
+        )
+        .collect()
+}
+
+fn sumar_cargos(f: &Form) {
+    let (texto, mes) = vistas::vista_previa_cargos(cargos_del_form(f));
+    f.set_cargos_texto(s(texto));
+    f.set_cargos_mes(s(mes.to_string()));
+}
+
+pub fn cargos_cambiados(ui: &Ventana) {
+    sumar_cargos(&ui.global::<Form>());
+}
+
+fn cambiar_filas(ui: &Ventana, seguro: bool, cambio: impl FnOnce(&mut Vec<CargoFila>)) {
+    let f = ui.global::<Form>();
+    let m = if seguro {
+        f.get_seguros()
+    } else {
+        f.get_comisiones()
+    };
+    let mut filas: Vec<CargoFila> = m.iter().collect();
+    cambio(&mut filas);
+    if seguro {
+        f.set_seguros(modelo(filas));
+    } else {
+        f.set_comisiones(modelo(filas));
+    }
+    sumar_cargos(&f);
+}
+
+pub fn anadir_cargo(ui: &Ventana, seguro: bool) {
+    cambiar_filas(ui, seguro, |v| {
+        // Una comisión suele cobrarse por uso; un seguro, cada mes.
+        let cada = if seguro { 0 } else { 3 };
+        v.push(CargoFila {
+            cada,
+            ..Default::default()
+        })
+    });
+}
+
+pub fn quitar_cargo(ui: &Ventana, seguro: bool, i: i32) {
+    cambiar_filas(ui, seguro, |v| {
+        if (i as usize) < v.len() {
+            v.remove(i as usize);
+        }
+    });
+}
+
 pub fn abrir_deuda(ui: &Ventana, est: &Est, id: Option<i64>) {
     let r = (|| -> Result<(), String> {
         let mut e = est.borrow_mut();
@@ -547,6 +647,7 @@ pub fn abrir_deuda(ui: &Ventana, est: &Est, id: Option<i64>) {
         f.set_o3(textos(["Mensual", "Efectivo anual"]));
         f.set_s3(i32::from(d.as_ref().is_some_and(|d| d.interes_anual)));
         f.set_b2(true);
+        poner_cargos(&f, d.as_ref().map_or(&[], |d| &d.cargos));
         e.form = Some(Formulario::Deuda { id });
         Ok(())
     })();
@@ -594,6 +695,7 @@ pub fn abrir_tarjeta(ui: &Ventana, est: &Est, id: Option<i64>) {
             .and_then(|t| t.dia_pago)
             .map(|d| d.to_string())
             .unwrap_or_default()));
+        poner_cargos(&f, t.as_ref().map_or(&[], |t| &t.cargos));
         e.form = Some(Formulario::Tarjeta { id });
         Ok(())
     })();
@@ -845,7 +947,7 @@ pub fn guardar(ui: &Ventana, est: &Est) {
                 Ok("Ingreso guardado.".into())
             }
             Formulario::Deuda { id } => {
-                let (_, nuevas) = vistas::guardar_deuda(
+                let (_, cambio) = vistas::guardar_deuda(
                     &e.c,
                     DeudaEntrada {
                         id: *id,
@@ -860,17 +962,25 @@ pub fn guardar(ui: &Ventana, est: &Est) {
                         interes: f.get_t7().to_string(),
                         interes_anual: f.get_s3() == 1,
                         crear_cuotas: f.get_b2(),
+                        cargos: cargos_del_form(&f),
                     },
+                    hoy(),
                 )?;
-                let n = nuevas.len();
-                if n > 0 {
-                    deshacer = Some(borrar_creados(nuevas));
-                }
-                Ok(match n {
-                    0 => "Deuda guardada.".into(),
+                let (creadas, actualizadas) = (cambio.creadas.len(), cambio.actualizadas.len());
+                let mut msg = match creadas {
+                    0 => "Deuda guardada.".to_string(),
                     1 => "Deuda guardada. Se creó 1 cuota.".into(),
                     n => format!("Deuda guardada. Se crearon {n} cuotas."),
-                })
+                };
+                match actualizadas {
+                    0 => {}
+                    1 => msg += " Se actualizó 1 cuota pendiente con los cargos.",
+                    n => msg += &format!(" Se actualizaron {n} cuotas pendientes con los cargos."),
+                }
+                if creadas + actualizadas > 0 {
+                    deshacer = Some(Box::new(move |c: &_| vistas::deshacer_deuda(c, cambio)));
+                }
+                Ok(msg)
             }
             Formulario::Tarjeta { id } => {
                 let dia = |t: &str| -> Result<Option<u8>, String> {
@@ -891,6 +1001,7 @@ pub fn guardar(ui: &Ventana, est: &Est) {
                         saldo: opcional(&f.get_t3()),
                         dia_corte: dia(&f.get_t4())?,
                         dia_pago: dia(&f.get_t5())?,
+                        cargos: cargos_del_form(&f),
                     },
                 )?;
                 Ok("Tarjeta guardada.".into())

@@ -280,13 +280,61 @@ fn v0_7_1_no_cambia_el_esquema_de_la_0_7_0() {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |f| f.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert!(version >= 5);
     let r = repo::listar_recurrentes(&c).unwrap();
     assert_eq!(r.len(), 1);
     assert_eq!(
         (r[0].nombre.as_str(), r[0].desde),
         ("Plan móvil", (2026, 11))
     );
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// La 0.8.0 añade los cargos: una base de la 0.7.1 conserva sus deudas, tarjetas y cuotas, sin cargos.
+#[test]
+fn v0_8_0_agrega_los_cargos_a_una_base_de_la_0_7_1() {
+    let dir = std::env::temp_dir().join(format!("sueldapp-v080-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ruta = dir.join("base.sqlite3");
+    let _ = std::fs::remove_file(&ruta);
+    {
+        let c = rusqlite::Connection::open(&ruta).unwrap();
+        for sql in [
+            include_str!("../migraciones/0001_inicial.sql"),
+            include_str!("../migraciones/0002_fecha_pago.sql"),
+            include_str!("../migraciones/0003_cuotas_deuda.sql"),
+            include_str!("../migraciones/0004_plan_deuda.sql"),
+            include_str!("../migraciones/0005_recurrentes.sql"),
+        ] {
+            c.execute_batch(sql).unwrap();
+        }
+        c.execute_batch(
+            "PRAGMA user_version = 5;
+             INSERT INTO meses (id, anio, mes) VALUES (1, 2026, 12);
+             INSERT INTO deudas (id, nombre, total) VALUES (1, 'Préstamo', '1200');
+             INSERT INTO tarjetas (id, nombre) VALUES (1, 'Tarjeta Azul');
+             INSERT INTO gastos (id, mes_id, concepto, monto, estado_id, deuda_id)
+             SELECT 1, 1, 'Cuota 1', '100', id, 1 FROM estados LIMIT 1;",
+        )
+        .unwrap();
+    }
+
+    let c = abrir(&ruta).unwrap();
+    let g = repo::gasto(&c, 1).unwrap();
+    assert!(g.cargos.is_zero() && g.deuda_id == Some(1));
+    let mut d = repo::deuda(&c, 1).unwrap();
+    assert!(d.cargos.is_empty() && repo::tarjeta(&c, 1).unwrap().cargos.is_empty());
+    d.cargos.push(sueldapp_dominio::Cargo {
+        tipo: sueldapp_dominio::TipoCargo::Seguro,
+        nombre: "Vida".into(),
+        monto: g.monto,
+        cada: 1,
+    });
+    repo::guardar_deuda(&c, &d).unwrap();
+    drop(c);
+    let c = abrir(&ruta).unwrap();
+    assert_eq!(repo::deuda(&c, 1).unwrap(), d);
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }

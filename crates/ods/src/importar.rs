@@ -414,6 +414,7 @@ fn asegurar_tarjeta(c: &Connection, nombre: &str, origen: &str) -> Result<i64, E
             dia_corte: None,
             dia_pago: None,
             origen: Some(origen.into()),
+            cargos: vec![],
         },
     )?;
     t.id.ok_or(Error::Formato("tarjeta sin id".into()))
@@ -532,6 +533,7 @@ fn importar_original(
                 interes: None,
                 interes_anual: false,
                 primera: None,
+                cargos: vec![],
             },
         )?;
         let detalle = if sin_formula {
@@ -672,6 +674,7 @@ fn importar_original(
                     origen: Some(o(celda.0, celda.1)),
                     fecha_pago: None,
                     recurrente_id: None,
+                    cargos: Decimal::ZERO,
                 },
             )?;
             conteos.gastos += 1;

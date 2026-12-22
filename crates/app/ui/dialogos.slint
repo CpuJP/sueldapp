@@ -1,7 +1,8 @@
 import { Tema, Disp } from "tema.slint";
-import { Form, Confirmar, App, ResumenD, TableroD, Util } from "estado.slint";
+import { Form, Confirmar, App, ResumenD, TableroD, Util, CargoFila } from "estado.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Vidrio, Boton, Campo, Selector, Casilla, Titulo, Ayuda, Chip, Separador, Iconos } from "componentes.slint";
+import { Desplegar } from "pantallas/deudas.slint";
 
 component Campos inherits VerticalLayout {
     in property <string> etiqueta;
@@ -22,6 +23,147 @@ component Campos inherits VerticalLayout {
     }
 }
 
+// Comisiones o seguros: tantas filas como hagan falta.
+component ListaCargos inherits VerticalLayout {
+    in property <string> titulo;
+    in property <string> marcador;
+    in property <string> anadir;
+    in property <bool> seguro;
+    in property <[CargoFila]> filas;
+    spacing: 8px;
+    Text {
+        text: root.titulo;
+        color: Tema.texto-2;
+        font-weight: 600;
+        font-size: 13.5px;
+    }
+    for f[i] in root.filas: VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            Campo {
+                horizontal-stretch: 1;
+                etiqueta: root.titulo + ": nombre";
+                marcador: root.marcador;
+                texto <=> f.nombre;
+                init => {
+                    if self.texto == "" {
+                        self.focus();
+                    }
+                }
+            }
+            Boton {
+                horizontal-stretch: 0;
+                max-width: self.min-width;
+                solo-icono: true;
+                icono: Iconos.x;
+                etiqueta-accesible: "Quitar " + (f.nombre != "" ? f.nombre : "esta fila");
+                clicked => {
+                    Form.quitar-cargo(root.seguro, i);
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Campo {
+                etiqueta: "Monto de " + f.nombre;
+                marcador: "Monto (COP)";
+                monto: true;
+                texto <=> f.monto;
+                editado => {
+                    Form.cargos-cambiados();
+                }
+            }
+            Selector {
+                etiqueta: "Cada cuánto se cobra " + f.nombre;
+                opciones: Form.frecuencias;
+                indice <=> f.cada;
+                cambiado => {
+                    Form.cargos-cambiados();
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        Boton {
+            texto: root.anadir;
+            icono: Iconos.mas;
+            clicked => {
+                Form.anadir-cargo(root.seguro);
+            }
+        }
+    }
+}
+
+component CargosBanco inherits VerticalLayout {
+    in property <string> ayuda;
+    spacing: 12px;
+    // Suelto, su ancho fijo haría medir los textos del diálogo como si fuera más estrecho.
+    HorizontalLayout {
+        alignment: start;
+        Desplegar {
+            texto: "Cuota de manejo, comisiones y seguros";
+            abierta: Form.cargos-abiertos;
+            alternar => {
+                Form.cargos-abiertos = !Form.cargos-abiertos;
+            }
+        }
+    }
+    if Form.cargos-abiertos: VerticalLayout {
+        spacing: 14px;
+        HorizontalLayout {
+            spacing: 14px;
+            Campos {
+                etiqueta: "Cuota de manejo (COP)";
+                Campo {
+                    etiqueta: "Cuota de manejo";
+                    marcador: "Vacío si no tiene";
+                    monto: true;
+                    texto <=> Form.manejo;
+                    editado => {
+                        Form.cargos-cambiados();
+                    }
+                }
+            }
+            Campos {
+                etiqueta: "Se cobra";
+                Selector {
+                    etiqueta: "Cada cuánto se cobra la cuota de manejo";
+                    opciones: Form.frecuencias;
+                    indice <=> Form.manejo-cada;
+                    cambiado => {
+                        Form.cargos-cambiados();
+                    }
+                }
+            }
+        }
+        ListaCargos {
+            titulo: "Comisiones";
+            marcador: "Por ejemplo, avance en cajero";
+            anadir: "Añadir comisión";
+            filas: Form.comisiones;
+        }
+        ListaCargos {
+            titulo: "Seguros";
+            marcador: "Por ejemplo, seguro de vida";
+            anadir: "Añadir seguro";
+            seguro: true;
+            filas: Form.seguros;
+        }
+        Ayuda {
+            text: root.ayuda;
+        }
+    }
+    if Form.cargos-texto != "": Text {
+        text: "Cargos: " + Form.cargos-texto;
+        color: Tema.texto;
+        font-weight: 600;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
+}
+
 component Fondo-Modal inherits Rectangle {
     background: Tema.solido ? #081214a0 : #0812145a;
     TouchArea { }
@@ -30,6 +172,9 @@ component Fondo-Modal inherits Rectangle {
 export component Dialogo inherits Rectangle {
     width: 100%;
     height: 100%;
+    // Hasta el final de los botones: preferred-height mide los textos largos en una sola línea y
+    // dejaría los botones fuera del desplazamiento.
+    property <length> alto: pie.y + pie.height + 24px;
     Fondo-Modal {
         width: parent.width;
         height: parent.height;
@@ -46,16 +191,21 @@ export component Dialogo inherits Rectangle {
             fuerte: true;
             width: min(560px, root.width - 24px);
             // Si no cabe en la ventana, el formulario se desplaza por dentro.
-            height: min(contenido.preferred-height, root.height - 24px);
+            height: min(root.alto, root.height - 24px);
             x: (root.width - self.width) / 2;
             y: max(12px, (root.height - self.height) / 2);
             accessible-role: groupbox;
             accessible-label: Form.titulo;
             ScrollView {
                 content-width: self.visible-width;
-                content-height: contenido.preferred-height;
+                content-height: root.alto;
             contenido := VerticalLayout {
                 width: parent.visible-width;
+                // De sobra, para que nada se comprima; lo visible lo decide `alto`.
+                // Con alto fijo, Slint lo centraría.
+                y: 0;
+                height: 6000px;
+                alignment: start;
                 padding: 24px;
                 spacing: 14px;
                 Titulo {
@@ -315,7 +465,10 @@ export component Dialogo inherits Rectangle {
                             }
                         }
                     }
-                    if Util.plan-deuda(Form.t2, Form.t5, Form.t7, Form.s3 == 1) != "": Rectangle {
+                    CargosBanco {
+                        ayuda: "Los cargos de cada mes se suman a las cuotas que crea la app y a las pendientes desde este mes que sigan el plan. No bajan la deuda.";
+                    }
+                    if Util.plan-deuda(Form.t2, Form.t5, Form.t7, Form.s3 == 1, Form.cargos-mes) != "": Rectangle {
                         border-radius: Tema.radio-s;
                         background: Tema.acento-suave;
                         VerticalLayout {
@@ -323,7 +476,7 @@ export component Dialogo inherits Rectangle {
                             padding-left: 12px;
                             padding-right: 12px;
                         Text {
-                            text: Util.plan-deuda(Form.t2, Form.t5, Form.t7, Form.s3 == 1);
+                            text: Util.plan-deuda(Form.t2, Form.t5, Form.t7, Form.s3 == 1, Form.cargos-mes);
                             color: Tema.texto;
                             font-weight: 600;
                             wrap: word-wrap;
@@ -397,6 +550,9 @@ export component Dialogo inherits Rectangle {
                                 texto <=> Form.t5;
                             }
                         }
+                    }
+                    CargosBanco {
+                        ayuda: "Solo para que sepas cuánto te cuesta la tarjeta: no crea ni cambia gastos.";
                     }
                 }
                 // 5: mes
@@ -516,7 +672,7 @@ export component Dialogo inherits Rectangle {
                         marcada <=> Form.b1;
                     }
                 }
-                HorizontalLayout {
+                pie := HorizontalLayout {
                     spacing: 8px;
                     padding-top: 6px;
                     if Form.puede-borrar: Boton {

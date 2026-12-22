@@ -61,6 +61,8 @@ pub struct Gasto {
     pub fecha_pago: Option<String>,
     /// Suscripción o factura que creó este pago.
     pub recurrente_id: Option<i64>,
+    /// Parte del monto que son cargos del banco (seguros, manejo…): se paga, pero no baja la deuda.
+    pub cargos: Dinero,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91,6 +93,7 @@ pub struct Deuda {
     pub interes_anual: bool,
     /// Mes de la primera cuota.
     pub primera: Option<Periodo>,
+    pub cargos: Vec<Cargo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -102,6 +105,45 @@ pub struct Tarjeta {
     pub dia_corte: Option<u8>,
     pub dia_pago: Option<u8>,
     pub origen: Option<String>,
+    pub cargos: Vec<Cargo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TipoCargo {
+    Manejo,
+    Comision,
+    Seguro,
+}
+
+impl TipoCargo {
+    pub const TODOS: [TipoCargo; 3] = [TipoCargo::Manejo, TipoCargo::Comision, TipoCargo::Seguro];
+
+    /// Como se guarda en la base y en la exportación.
+    pub fn clave(self) -> &'static str {
+        match self {
+            TipoCargo::Manejo => "manejo",
+            TipoCargo::Comision => "comision",
+            TipoCargo::Seguro => "seguro",
+        }
+    }
+
+    pub fn de_clave(clave: &str) -> Option<TipoCargo> {
+        Self::TODOS.into_iter().find(|t| t.clave() == clave)
+    }
+}
+
+/// Lo que el banco cobra aparte en una deuda o tarjeta: cuota de manejo, comisión o seguro.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Cargo {
+    pub tipo: TipoCargo,
+    pub nombre: String,
+    pub monto: Dinero,
+    /// Cada cuántos meses se cobra (uno de `CADA`); 0 = por uso o una sola vez.
+    pub cada: u32,
+}
+
+impl Cargo {
+    pub const CADA: [u32; 4] = [1, 3, 12, 0];
 }
 
 /// Suscripción o factura que se repite cada mes.
@@ -176,10 +218,16 @@ impl Gasto {
         no_negativo(self.monto, "El monto")?;
         match &self.fecha_pago {
             Some(f) if !formato::fecha_valida(f) => {
-                Err(Invalido("La fecha de pago no es válida.".into()))
+                return Err(Invalido("La fecha de pago no es válida.".into()))
             }
-            _ => Ok(()),
+            _ => {}
         }
+        if self.cargos < Dinero::ZERO || self.cargos > self.monto {
+            return Err(Invalido(
+                "Los cargos no pueden ser mayores que el monto.".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -208,7 +256,7 @@ impl Deuda {
                 return Err(Invalido("El mes de la primera cuota no es válido.".into()));
             }
         }
-        Ok(())
+        self.cargos.iter().try_for_each(Cargo::validar)
     }
 
     /// Cuotas del plan: hace falta el total y el número de cuotas. Sin interés, partes iguales.
@@ -239,7 +287,26 @@ impl Tarjeta {
             no_negativo(c, "El cupo")?;
         }
         dia_valido(self.dia_corte, "El día de corte")?;
-        dia_valido(self.dia_pago, "El día de pago")
+        dia_valido(self.dia_pago, "El día de pago")?;
+        self.cargos.iter().try_for_each(Cargo::validar)
+    }
+}
+
+impl Cargo {
+    pub fn validar(&self) -> Result<(), Invalido> {
+        no_vacio(
+            &self.nombre,
+            match self.tipo {
+                TipoCargo::Manejo => "el nombre de la cuota de manejo",
+                TipoCargo::Comision => "el nombre de la comisión",
+                TipoCargo::Seguro => "el nombre del seguro",
+            },
+        )?;
+        no_negativo(self.monto, "El monto")?;
+        if !Self::CADA.contains(&self.cada) {
+            return Err(Invalido("Elige cada cuánto se cobra.".into()));
+        }
+        Ok(())
     }
 }
 
@@ -312,6 +379,7 @@ mod tests {
             origen: None,
             fecha_pago: None,
             recurrente_id: None,
+            cargos: Dinero::ZERO,
         }
     }
 
@@ -324,6 +392,9 @@ mod tests {
         g.fecha_pago = Some("2026-11-23".into());
         assert!(g.validar().is_ok());
         g.fecha_pago = Some("23/11/2026".into());
+        assert!(g.validar().is_err());
+        g.fecha_pago = None;
+        g.cargos = dec!(2);
         assert!(g.validar().is_err());
     }
 
@@ -371,6 +442,7 @@ mod tests {
             dia_corte: Some(32),
             dia_pago: None,
             origen: None,
+            cargos: vec![],
         };
         assert!(t.validar().is_err());
     }

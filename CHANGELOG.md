@@ -6,6 +6,15 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Sin publicar]
 
+### Añadido
+
+- Cuota de manejo, comisiones y seguros en deudas y tarjetas, con tantas comisiones y seguros como haga falta. Muestra cuánto suman al mes y al año.
+- Los cargos de cada mes se suman a las cuotas que crea la app y a las pendientes, sin contar como pago de la deuda.
+
+### Corregido
+
+- En ventanas pequeñas, los formularios largos podían dejar **Guardar** fuera de alcance.
+
 ## [0.7.1] - 2026-12-17
 
 **Suscripciones y facturas:** anota una vez lo que pagas cada mes (suscripciones, plan móvil,

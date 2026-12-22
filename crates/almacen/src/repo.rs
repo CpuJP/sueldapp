@@ -7,7 +7,8 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use sueldapp_dominio::{
-    Decimal, Deuda, Estado, Gasto, Ingreso, Item, Mes, Periodo, Recurrente, Tarjeta,
+    Cargo, Decimal, Deuda, Estado, Gasto, Ingreso, Item, Mes, Periodo, Recurrente, Tarjeta,
+    TipoCargo,
 };
 
 fn dec(f: &Row, i: usize) -> rusqlite::Result<Decimal> {
@@ -182,7 +183,8 @@ pub fn restaurar_mes(c: &Connection, m: &MesCompleto) -> Resultado<()> {
 // ---------- Gastos ----------
 
 const COLS_GASTO: &str = "id, mes_id, concepto, monto, estado_id, categoria_id, deuda_id, \
-    tarjeta_id, desglose, nota, fuera_de_bloque, orden, origen, fecha_pago, recurrente_id";
+    tarjeta_id, desglose, nota, fuera_de_bloque, orden, origen, fecha_pago, recurrente_id, \
+    cargos";
 
 fn fila_gasto(f: &Row) -> rusqlite::Result<Gasto> {
     Ok(Gasto {
@@ -201,6 +203,7 @@ fn fila_gasto(f: &Row) -> rusqlite::Result<Gasto> {
         origen: f.get(12)?,
         fecha_pago: f.get(13)?,
         recurrente_id: f.get(14)?,
+        cargos: dec(f, 15)?,
     })
 }
 
@@ -233,7 +236,7 @@ pub fn gasto(c: &Connection, id: i64) -> Resultado<Gasto> {
 fn insertar_gasto(c: &Connection, g: &Gasto, id: Option<i64>) -> Resultado<i64> {
     c.execute(
         &format!(
-            "INSERT INTO gastos ({COLS_GASTO}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)"
+            "INSERT INTO gastos ({COLS_GASTO}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"
         ),
         params![
             id,
@@ -250,7 +253,8 @@ fn insertar_gasto(c: &Connection, g: &Gasto, id: Option<i64>) -> Resultado<i64> 
             g.orden,
             g.origen,
             g.fecha_pago,
-            g.recurrente_id
+            g.recurrente_id,
+            texto(g.cargos)
         ],
     )?;
     Ok(c.last_insert_rowid())
@@ -260,7 +264,7 @@ pub fn guardar_gasto(c: &Connection, g: &Gasto) -> Resultado<Gasto> {
     g.validar()?;
     let id = match resolver_id(c, "gastos", g.id, &g.origen)? {
         Some(id) => {
-            // Reimportar por `origen` no trae fecha ni suscripción: no debe borrar las anotadas.
+            // Reimportar por `origen` no trae fecha, suscripción ni cargos: no debe borrar los anotados.
             let previo = if g.id.is_none() {
                 Some(gasto(c, id)?)
             } else {
@@ -270,11 +274,18 @@ pub fn guardar_gasto(c: &Connection, g: &Gasto) -> Resultado<Gasto> {
                 .fecha_pago
                 .clone()
                 .or(previo.as_ref().and_then(|p| p.fecha_pago.clone()));
-            let recurrente_id = g.recurrente_id.or(previo.and_then(|p| p.recurrente_id));
+            let recurrente_id = g
+                .recurrente_id
+                .or(previo.as_ref().and_then(|p| p.recurrente_id));
+            // Con otro monto, la hoja manda: ese monto no incluye los cargos.
+            let cargos = previo
+                .filter(|p| p.monto == g.monto)
+                .map_or(g.cargos, |p| p.cargos);
             let n = c.execute(
                 "UPDATE gastos SET mes_id=?1, concepto=?2, monto=?3, estado_id=?4, categoria_id=?5, \
                  deuda_id=?6, tarjeta_id=?7, desglose=?8, nota=?9, fuera_de_bloque=?10, orden=?11, \
-                 origen=?12, fecha_pago=?13, recurrente_id=?15 WHERE id=?14",
+                 origen=?12, fecha_pago=?13, recurrente_id=?15, \
+                 cargos=?16 WHERE id=?14",
                 params![
                     g.mes_id,
                     g.concepto.trim(),
@@ -290,7 +301,8 @@ pub fn guardar_gasto(c: &Connection, g: &Gasto) -> Resultado<Gasto> {
                     g.origen,
                     fecha_pago,
                     id,
-                    recurrente_id
+                    recurrente_id,
+                    texto(cargos)
                 ],
             )?;
             exigir_cambio(n)?;
@@ -426,23 +438,69 @@ fn fila_deuda(f: &Row) -> rusqlite::Result<Deuda> {
         primera: f
             .get::<_, Option<String>>(10)?
             .and_then(|p| leer_periodo(&p)),
+        cargos: Vec::new(),
     })
 }
 
 pub fn listar_deudas(c: &Connection) -> Resultado<Vec<Deuda>> {
     let mut s = c.prepare(&format!("SELECT {COLS_DEUDA} FROM deudas ORDER BY id"))?;
-    let v = s.query_map([], fila_deuda)?.collect::<Result<_, _>>()?;
+    let mut v: Vec<Deuda> = s.query_map([], fila_deuda)?.collect::<Result<_, _>>()?;
+    for d in &mut v {
+        d.cargos = cargos(c, "deuda_id", d.id)?;
+    }
     Ok(v)
 }
 
 pub fn deuda(c: &Connection, id: i64) -> Resultado<Deuda> {
-    c.query_row(
-        &format!("SELECT {COLS_DEUDA} FROM deudas WHERE id = ?1"),
-        [id],
-        fila_deuda,
-    )
-    .optional()?
-    .ok_or(Error::NoEncontrado)
+    let mut d = c
+        .query_row(
+            &format!("SELECT {COLS_DEUDA} FROM deudas WHERE id = ?1"),
+            [id],
+            fila_deuda,
+        )
+        .optional()?
+        .ok_or(Error::NoEncontrado)?;
+    d.cargos = cargos(c, "deuda_id", d.id)?;
+    Ok(d)
+}
+
+/// Cargos de una deuda (`deuda_id`) o de una tarjeta (`tarjeta_id`), en el orden en que se anotaron.
+fn cargos(c: &Connection, columna: &str, id: Option<i64>) -> Resultado<Vec<Cargo>> {
+    let mut s = c.prepare(&format!(
+        "SELECT tipo, nombre, monto, cada FROM cargos WHERE {columna} = ?1 ORDER BY id"
+    ))?;
+    let v = s
+        .query_map([id], |f| {
+            let tipo: String = f.get(0)?;
+            Ok(Cargo {
+                tipo: TipoCargo::de_clave(&tipo).ok_or_else(|| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        format!("tipo de cargo inválido: {tipo}").into(),
+                    )
+                })?,
+                nombre: f.get(1)?,
+                monto: dec(f, 2)?,
+                cada: f.get(3)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(v)
+}
+
+/// Deja exactamente estos cargos.
+fn poner_cargos(c: &Connection, columna: &str, id: i64, cargos: &[Cargo]) -> Resultado<()> {
+    c.execute(&format!("DELETE FROM cargos WHERE {columna} = ?1"), [id])?;
+    for x in cargos {
+        c.execute(
+            &format!(
+                "INSERT INTO cargos ({columna}, tipo, nombre, monto, cada) VALUES (?1,?2,?3,?4,?5)"
+            ),
+            params![id, x.tipo.clave(), x.nombre.trim(), texto(x.monto), x.cada],
+        )?;
+    }
+    Ok(())
 }
 
 fn insertar_deuda(c: &Connection, d: &Deuda, id: Option<i64>) -> Resultado<i64> {
@@ -509,6 +567,10 @@ pub fn guardar_deuda(c: &Connection, d: &Deuda) -> Resultado<Deuda> {
         }
         None => insertar_deuda(c, d, None)?,
     };
+    // Reimportar no trae cargos: no debe borrar los anotados.
+    if d.id.is_some() || !d.cargos.is_empty() {
+        poner_cargos(c, "deuda_id", id, &d.cargos)?;
+    }
     deuda(c, id)
 }
 
@@ -523,6 +585,7 @@ pub fn borrar_deuda(c: &Connection, id: i64) -> Resultado<(Deuda, Vec<i64>)> {
 
 pub fn restaurar_deuda(c: &Connection, d: &Deuda, cuotas: &[i64]) -> Resultado<Deuda> {
     let id = insertar_deuda(c, d, d.id)?;
+    poner_cargos(c, "deuda_id", id, &d.cargos)?;
     revincular(c, "deuda_id", id, cuotas)?;
     deuda(c, id)
 }
@@ -556,6 +619,7 @@ fn fila_tarjeta(f: &Row) -> rusqlite::Result<Tarjeta> {
         dia_corte: f.get(4)?,
         dia_pago: f.get(5)?,
         origen: f.get(6)?,
+        cargos: Vec::new(),
     })
 }
 
@@ -563,18 +627,24 @@ pub fn listar_tarjetas(c: &Connection) -> Resultado<Vec<Tarjeta>> {
     let mut s = c.prepare(&format!(
         "SELECT {COLS_TARJETA} FROM tarjetas ORDER BY nombre"
     ))?;
-    let v = s.query_map([], fila_tarjeta)?.collect::<Result<_, _>>()?;
+    let mut v: Vec<Tarjeta> = s.query_map([], fila_tarjeta)?.collect::<Result<_, _>>()?;
+    for t in &mut v {
+        t.cargos = cargos(c, "tarjeta_id", t.id)?;
+    }
     Ok(v)
 }
 
 pub fn tarjeta(c: &Connection, id: i64) -> Resultado<Tarjeta> {
-    c.query_row(
-        &format!("SELECT {COLS_TARJETA} FROM tarjetas WHERE id = ?1"),
-        [id],
-        fila_tarjeta,
-    )
-    .optional()?
-    .ok_or(Error::NoEncontrado)
+    let mut t = c
+        .query_row(
+            &format!("SELECT {COLS_TARJETA} FROM tarjetas WHERE id = ?1"),
+            [id],
+            fila_tarjeta,
+        )
+        .optional()?
+        .ok_or(Error::NoEncontrado)?;
+    t.cargos = cargos(c, "tarjeta_id", t.id)?;
+    Ok(t)
 }
 
 fn insertar_tarjeta(c: &Connection, t: &Tarjeta, id: Option<i64>) -> Resultado<i64> {
@@ -615,6 +685,9 @@ pub fn guardar_tarjeta(c: &Connection, t: &Tarjeta) -> Resultado<Tarjeta> {
         }
         None => insertar_tarjeta(c, t, None)?,
     };
+    if t.id.is_some() || !t.cargos.is_empty() {
+        poner_cargos(c, "tarjeta_id", id, &t.cargos)?;
+    }
     tarjeta(c, id)
 }
 
@@ -627,6 +700,7 @@ pub fn borrar_tarjeta(c: &Connection, id: i64) -> Resultado<(Tarjeta, Vec<i64>)>
 
 pub fn restaurar_tarjeta(c: &Connection, t: &Tarjeta, pagos: &[i64]) -> Resultado<Tarjeta> {
     let id = insertar_tarjeta(c, t, t.id)?;
+    poner_cargos(c, "tarjeta_id", id, &t.cargos)?;
     revincular(c, "tarjeta_id", id, pagos)?;
     tarjeta(c, id)
 }
@@ -1047,6 +1121,7 @@ mod tests {
             origen: origen.map(String::from),
             fecha_pago: None,
             recurrente_id: None,
+            cargos: Decimal::ZERO,
         }
     }
 
@@ -1065,6 +1140,7 @@ mod tests {
             interes: Some(d("26.82")),
             interes_anual: true,
             primera: Some((2026, 11)),
+            cargos: vec![],
         };
         let g = guardar_deuda(&c, &base).unwrap();
         assert_eq!(
@@ -1106,6 +1182,7 @@ mod tests {
             interes: None,
             interes_anual: false,
             primera: None,
+            cargos: vec![],
         };
         let g = guardar_deuda(&c, &base).unwrap();
         assert_eq!(g.cuotas, Some(12));
@@ -1166,6 +1243,64 @@ mod tests {
         let mut e = r;
         e.fecha_pago = None;
         assert_eq!(guardar_gasto(&c, &e).unwrap().fecha_pago, None);
+    }
+
+    #[test]
+    fn cargos_se_guardan_se_restauran_y_sobreviven_a_reimportar() {
+        let c = abrir_memoria().unwrap();
+        let cargo = |tipo, nombre: &str, monto, cada| Cargo {
+            tipo,
+            nombre: nombre.into(),
+            monto: d(monto),
+            cada,
+        };
+        let base = Tarjeta {
+            id: None,
+            nombre: "Tarjeta Azul".into(),
+            cupo: None,
+            saldo: None,
+            dia_corte: None,
+            dia_pago: None,
+            origen: Some("Hoja!A1".into()),
+            cargos: vec![
+                cargo(TipoCargo::Manejo, "Cuota de manejo", "25000", 3),
+                cargo(TipoCargo::Seguro, "Vida", "8000.5", 1),
+                cargo(TipoCargo::Seguro, "Robo", "2000", 1),
+                cargo(TipoCargo::Comision, "Avance", "6900", 0),
+            ],
+        };
+        let t = guardar_tarjeta(&c, &base).unwrap();
+        assert_eq!(t.cargos, base.cargos);
+        // Reimportación: mismo origen, sin id ni cargos.
+        let sin = Tarjeta {
+            cargos: vec![],
+            ..base.clone()
+        };
+        assert_eq!(guardar_tarjeta(&c, &sin).unwrap().cargos, base.cargos);
+        // Borrar se los lleva y restaurar los devuelve; editar en la app sí puede quitarlos.
+        let (b, _) = borrar_tarjeta(&c, t.id.unwrap()).unwrap();
+        let quedan = |c: &Connection| -> i64 {
+            c.query_row("SELECT count(*) FROM cargos", [], |f| f.get(0))
+                .unwrap()
+        };
+        assert_eq!(quedan(&c), 0);
+        assert_eq!(restaurar_tarjeta(&c, &b, &[]).unwrap(), t);
+        let mut e = t;
+        e.cargos.truncate(1);
+        assert_eq!(guardar_tarjeta(&c, &e).unwrap().cargos.len(), 1);
+        assert_eq!(quedan(&c), 1);
+        e.cargos[0].cada = 5;
+        assert!(guardar_tarjeta(&c, &e).is_err());
+
+        // En una cuota, la parte de cargos se conserva mientras la hoja traiga el mismo monto.
+        let m = mes_nuevo(&c);
+        let mut g = nuevo_gasto(m, Some("Hoja!B1"));
+        g.cargos = d("500.50");
+        guardar_gasto(&c, &g).unwrap();
+        let mut hoja = nuevo_gasto(m, Some("Hoja!B1"));
+        assert_eq!(guardar_gasto(&c, &hoja).unwrap().cargos, d("500.50"));
+        hoja.monto = d("12000");
+        assert_eq!(guardar_gasto(&c, &hoja).unwrap().cargos, Decimal::ZERO);
     }
 
     fn mes_nuevo(c: &Connection) -> i64 {
@@ -1245,6 +1380,7 @@ mod tests {
                 interes: None,
                 interes_anual: false,
                 primera: None,
+                cargos: vec![],
             },
         )
         .unwrap();

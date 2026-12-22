@@ -135,7 +135,7 @@ pub fn conciliar(
             .iter()
             .filter(|g| g.deuda_id == Some(id))
             .map(|g| Cuota {
-                monto: g.monto,
+                monto: g.monto - g.cargos,
                 pagada: es_pagado(g.estado_id),
                 periodo: periodos.get(&g.mes_id).copied().unwrap_or((0, 0)),
             })

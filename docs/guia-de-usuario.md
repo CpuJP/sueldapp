@@ -113,6 +113,15 @@ que terminas.
   al guardar se crea una cuota pendiente por mes desde la primera hasta la última; los meses que ya
   tienen una cuota de esa deuda no se tocan, y el aviso permite **Deshacer**. Con interés, el
   pagado y lo pendiente se comparan con el total a pagar.
+- **Cuota de manejo, comisiones y seguros:** abre ese apartado en el formulario y escribe los que
+  tenga tu deuda o préstamo. Con **Añadir comisión** y **Añadir seguro** pones tantos como necesites, y
+  en cada uno eliges si se cobra cada mes, cada 3 meses, cada año, o por uso o una vez.
+  - Los de cada mes se suman a las cuotas que crea la app. Hace falta el total y el número de cuotas.
+  - Si los cambias, se actualizan las cuotas pendientes desde este mes. No cambian las pagadas ni las
+    que tienen un monto escrito por ti. El aviso permite **Deshacer**.
+  - Esa parte de la cuota es un gasto del mes, pero no baja la deuda: por eso "Pagado" puede ser menor
+    que la suma de tus cuotas. En **Cargos** ves cuánto suman y cuánto llevas pagado en ellos.
+  - Una cuota que anotas a mano cuenta entera para la deuda.
 - **Pagos cercanos:** los pagos pendientes con fecha de pago vencida o a 7 días o menos (se cambia en **Ajustes**) aparecen en
   un botón del menú lateral, con un aviso al abrir la app y cuando aparece uno nuevo. Desde ahí
   puedes marcarlos como pagados o editarlos. La app solo avisa mientras está abierta; los gastos con
@@ -150,6 +159,12 @@ y la app crea el pago de cada mes por ti. Arriba ves cuánto suman al mes y al a
 
 Anota el cupo, el saldo que debes, el día de corte y el día de pago. La app calcula el disponible
 y lista los pagos de cada mes.
+
+En **Cuota de manejo, comisiones y seguros** anotas lo que te cobra el banco, con tantas comisiones y
+seguros como tengas. La tarjeta muestra cada uno y cuánto suman al mes y al año. No crean ni cambian
+gastos, porque suelen venir en el extracto que ya pagas.
+
+![Cargos de una tarjeta](capturas/dialogo-cargos.png)
 
 ![Tarjetas](capturas/tarjetas-claro.png)
 

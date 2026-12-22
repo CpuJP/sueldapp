@@ -384,6 +384,8 @@ pub fn deudas(ui: &Ventana, est: &mut Estado) -> R {
                 pendiente: s(pendiente),
                 cuotas: s(format!("{} de {}", d.cuotas_pagadas, d.cuotas_total)),
                 fin: s(d.fin_estimado.clone().unwrap_or("—".into())),
+                cargos: s(&d.cargos_texto),
+                cargos_detalle: s(&d.cargos_detalle),
                 abierta,
                 num: d.cuotas.len() as i32,
                 filas: modelo(cuotas),
@@ -446,6 +448,8 @@ pub fn tarjetas(ui: &Ventana, est: &mut Estado) -> R {
                 .as_ref()
                 .map(|d| d.texto.clone())
                 .unwrap_or("—".into())),
+            cargos: s(&t.cargos_texto),
+            cargos_detalle: s(&t.cargos_detalle),
             disponible_negativo: t.disponible.as_ref().is_some_and(|d| d.negativo),
             corte: s(t
                 .tarjeta

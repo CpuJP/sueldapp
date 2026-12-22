@@ -33,6 +33,8 @@ enum Paso {
     DialogoMovil,
     DialogoDeuda,
     DialogoRecurrente,
+    /// Tarjeta con cargos: ventana alta y la más pequeña.
+    DialogoCargos(f32, f32, &'static str),
     PruebaCasillas,
     AlertasMovil,
     PruebaMenu,
@@ -126,6 +128,8 @@ pub fn iniciar(ui: &Ventana, est: &Est, carpeta: PathBuf) {
         Paso::AlertasMovil,
         Paso::DialogoDeuda,
         Paso::DialogoRecurrente,
+        Paso::DialogoCargos(1280., 1100., "dialogo-cargos"),
+        Paso::DialogoCargos(360., 1300., "adaptar-movil-cargos"),
         Paso::PruebaCasillas,
     ]);
     pasos.push(Paso::Cerrar);
@@ -281,6 +285,15 @@ pub fn iniciar(ui: &Ventana, est: &Est, carpeta: PathBuf) {
                     f.set_t2("45.000".into());
                     f.set_t3("5".into());
                     *pendiente.borrow_mut() = Some("dialogo-suscripcion".to_string());
+                }
+                Some(Paso::DialogoCargos(ancho, alto, nombre)) => {
+                    tamano(&ui, ancho, alto);
+                    navegar(&ui, &est, 4);
+                    let id = sueldapp_almacen::repo::listar_tarjetas(&est.borrow().c)
+                        .ok()
+                        .and_then(|v| v.first()?.id);
+                    crate::acciones::abrir_tarjeta(&ui, &est, id);
+                    *pendiente.borrow_mut() = Some(nombre.to_string());
                 }
                 Some(Paso::PruebaCasillas) => {
                     if let Err(e) = probar_casillas(&ui, &est) {
@@ -818,6 +831,93 @@ fn prueba_recurrente(ui: &Ventana, est: &Est) -> Result<(), String> {
     Ok(())
 }
 
+/// Una deuda con seguro crea sus cuotas con él; cambiarlo las actualiza y deshacer las devuelve.
+fn prueba_cargos(ui: &Ventana, est: &Est) -> Result<(), String> {
+    use slint::Model;
+    let deuda =
+        |id: i64| sueldapp_almacen::repo::deuda(&est.borrow().c, id).map_err(|e| e.to_string());
+    let cargos = |id: i64| -> Result<Vec<String>, String> {
+        Ok(sueldapp_almacen::repo::todos_gastos(&est.borrow().c)
+            .map_err(|e| e.to_string())?
+            .iter()
+            .filter(|g| g.deuda_id == Some(id))
+            .map(|g| format!("{}/{}", g.monto.normalize(), g.cargos.normalize()))
+            .collect())
+    };
+    let f = ui.global::<Form>();
+    let guardar = |que: &str| match f.get_tipo() {
+        0 => Err(format!("{que}: el formulario no estaba abierto")),
+        _ => {
+            f.invoke_guardar();
+            match f.get_tipo() {
+                0 => Ok(()),
+                _ => Err(format!("{que}: {}", f.get_error())),
+            }
+        }
+    };
+    navegar(ui, est, 3);
+    crate::acciones::abrir_deuda(ui, est, None);
+    f.set_t1("Prueba de cargos".into());
+    f.set_t2("300.000".into());
+    f.set_t5("3".into());
+    let (anio, mes) = crate::estado::hoy();
+    f.set_s2(mes as i32);
+    f.set_t6(anio.to_string().into());
+    // Dos seguros y una comisión; se quita uno para comprobar que sale el correcto.
+    f.invoke_anadir_cargo(true);
+    f.invoke_anadir_cargo(true);
+    f.invoke_anadir_cargo(false);
+    let seguros = f.get_seguros();
+    let fila = |nombre: &str, monto: &str| crate::CargoFila {
+        nombre: nombre.into(),
+        monto: monto.into(),
+        cada: 0,
+    };
+    seguros.set_row_data(0, fila("Sobra", "1.000"));
+    seguros.set_row_data(1, fila("Vida", "5.000"));
+    f.invoke_quitar_cargo(true, 0);
+    if !f.get_cargos_texto().starts_with("$ 5.000,00 cada mes") {
+        return Err(format!("suma de cargos: {}", f.get_cargos_texto()));
+    }
+    guardar("deuda con seguro")?;
+    let id = sueldapp_almacen::repo::listar_deudas(&est.borrow().c)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .find(|d| d.nombre == "Prueba de cargos")
+        .and_then(|d| d.id)
+        .ok_or("no se guardó la deuda con cargos")?;
+    if deuda(id)?.cargos.len() != 1 || cargos(id)? != ["105000/5000"; 3] {
+        return Err(format!("cuotas con seguro: {:?}", cargos(id)?));
+    }
+    crate::acciones::abrir_deuda(ui, est, Some(id));
+    if f.get_seguros().row_count() != 1 || !f.get_cargos_abiertos() {
+        return Err("el formulario no trae el seguro guardado".into());
+    }
+    f.get_seguros().set_row_data(0, fila("Vida", "8.000"));
+    guardar("cambiar el seguro")?;
+    if cargos(id)? != ["108000/8000"; 3] {
+        return Err(format!("cuotas tras cambiar el seguro: {:?}", cargos(id)?));
+    }
+    let aviso = est
+        .borrow()
+        .avisos
+        .iter()
+        .rfind(|a| a.deshacer)
+        .map(|a| a.id)
+        .ok_or("sin aviso")?;
+    ui.global::<App>().invoke_deshacer(aviso);
+    if cargos(id)? != ["105000/5000"; 3] {
+        return Err("deshacer no devolvió las cuotas".into());
+    }
+    // Deja la base como estaba para las demás pruebas.
+    let e = est.borrow();
+    let (_, cuotas) = sueldapp_almacen::repo::borrar_deuda(&e.c, id).map_err(|e| e.to_string())?;
+    for g in cuotas {
+        sueldapp_almacen::repo::borrar_gasto(&e.c, g).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Acciona los mismos callbacks que los botones y comprueba el efecto en la base.
 fn prueba_de_humo(ui: &Ventana, est: &Est) -> Result<(), String> {
     use crate::{Confirmar, ResumenD};
@@ -828,6 +928,8 @@ fn prueba_de_humo(ui: &Ventana, est: &Est) -> Result<(), String> {
     };
     prueba_configuracion(ui, est)?;
     prueba_recurrente(ui, est)?;
+    prueba_cargos(ui, est)?;
+    navegar(ui, est, 9);
     let antes = contar(est)?;
     // Pagar una alerta la quita de la lista, y deshacer la devuelve.
     let alertas = ui.global::<App>().get_alertas();

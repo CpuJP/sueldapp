@@ -116,6 +116,8 @@ export struct DeudaFila {
     pendiente: string,
     cuotas: string,
     fin: string,
+    cargos: string,
+    cargos-detalle: string,
     abierta: bool,
     num: int,
     filas: [Fila],
@@ -133,6 +135,8 @@ export struct TarjetaFila {
     saldo: string,
     disponible: string,
     disponible-negativo: bool,
+    cargos: string,
+    cargos-detalle: string,
     corte: string,
     pago: string,
     total-pagado: string,
@@ -140,6 +144,13 @@ export struct TarjetaFila {
     num: int,
     filas: [Fila],
     pagina: Pagina,
+}
+
+// Comisión o seguro en el formulario; `cada` es la posición en Form.frecuencias.
+export struct CargoFila {
+    nombre: string,
+    monto: string,
+    cada: int,
 }
 
 export struct RecurrenteFila {
@@ -178,8 +189,8 @@ export struct LineaLog {
 
 export global Util {
     pure callback formatear-monto(string) -> string;
-    // Total, cuotas, interés y si es efectivo anual: cuota y total a pagar.
-    pure callback plan-deuda(string, string, string, bool) -> string;
+    // Total, cuotas, interés, si es efectivo anual y cargos de cada mes: cuota y total a pagar.
+    pure callback plan-deuda(string, string, string, bool, string) -> string;
 }
 
 export global App {
@@ -444,6 +455,19 @@ export global Form {
     in property <[string]> o3;
     in property <[string]> o4;
     in property <[string]> o5;
+    // Cargos del banco (deuda y tarjeta).
+    in-out property <bool> cargos-abiertos;
+    in-out property <string> manejo;
+    in-out property <int> manejo-cada;
+    in-out property <[CargoFila]> comisiones;
+    in-out property <[CargoFila]> seguros;
+    // Mismo orden que Cargo::CADA.
+    out property <[string]> frecuencias: ["Cada mes", "Cada 3 meses", "Cada año", "Por uso o una vez"];
+    in property <string> cargos-texto;
+    in property <string> cargos-mes;
+    callback anadir-cargo(bool); // true: seguro; false: comisión
+    callback quitar-cargo(bool, int);
+    callback cargos-cambiados();
     callback guardar();
     callback borrar();
     callback cancelar();

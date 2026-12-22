@@ -4,7 +4,9 @@
 use std::str::FromStr;
 use sueldapp_almacen::repo::{self, Catalogo};
 use sueldapp_almacen::{Connection, Resultado};
-use sueldapp_dominio::{Decimal, Deuda, Gasto, Ingreso, Mes, Recurrente, Tarjeta};
+use sueldapp_dominio::{
+    Cargo, Decimal, Deuda, Gasto, Ingreso, Mes, Recurrente, Tarjeta, TipoCargo,
+};
 
 fn d(s: &str) -> Decimal {
     Decimal::from_str(s).unwrap_or_default()
@@ -41,6 +43,7 @@ pub fn sembrar(c: &Connection) -> Resultado<()> {
                 interes: None,
                 interes_anual: false,
                 primera: None,
+                cargos: vec![],
             },
         )
         .map(|x| x.id)
@@ -57,6 +60,20 @@ pub fn sembrar(c: &Connection) -> Resultado<()> {
             dia_corte: Some(15),
             dia_pago: Some(30),
             origen: None,
+            cargos: [
+                (TipoCargo::Manejo, "Cuota de manejo", "25900", 1),
+                (TipoCargo::Comision, "Avance en cajero", "6900", 0),
+                (TipoCargo::Comision, "Reposición de plástico", "18000", 0),
+                (TipoCargo::Seguro, "Seguro de vida", "7500", 1),
+            ]
+            .into_iter()
+            .map(|(tipo, nombre, monto, cada)| Cargo {
+                tipo,
+                nombre: nombre.into(),
+                monto: d(monto),
+                cada,
+            })
+            .collect(),
         },
     )?
     .id;
@@ -197,6 +214,7 @@ pub fn sembrar(c: &Connection) -> Resultado<()> {
                         .or(recurrente_id.map(|_| 10))
                         .map(|dia| format!("{}-{:02}-{dia}", periodo.anio, periodo.mes)),
                     recurrente_id,
+                    cargos: Decimal::ZERO,
                 },
             )?;
         }

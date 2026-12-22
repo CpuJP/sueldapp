@@ -159,6 +159,13 @@ component FilaDeuda inherits VerticalLayout {
             valor: root.d.fin;
         }
     }
+    if root.d.cargos != "": Dato {
+        etiqueta: "Cargos:";
+        valor: root.d.cargos;
+    }
+    if root.d.cargos-detalle != "": Ayuda {
+        text: root.d.cargos-detalle;
+    }
     Desplegar {
         texto: "Ver cuotas (" + root.d.num + ")";
         abierta: root.d.abierta;
@@ -352,6 +359,13 @@ component FilaTarjeta inherits VerticalLayout {
             etiqueta: "Total pagado:";
             valor: root.t.total-pagado;
         }
+    }
+    if root.t.cargos != "": Dato {
+        etiqueta: "Cargos:";
+        valor: root.t.cargos;
+    }
+    if root.t.cargos-detalle != "": Ayuda {
+        text: root.t.cargos-detalle;
     }
     Desplegar {
         texto: "Ver pagos (" + root.t.num + ")";

@@ -1,6 +1,6 @@
 //! Reglas de cálculo de la hoja: totales del mes, del año, saldos de deudas y tarjetas.
 
-use crate::{Dinero, Gasto, Ingreso, Periodo, Tarjeta};
+use crate::{Cargo, Dinero, Gasto, Ingreso, Periodo, Tarjeta};
 use rust_decimal::{Decimal, MathematicalOps};
 use serde::{Deserialize, Serialize};
 
@@ -219,6 +219,20 @@ pub fn saldo_deuda(
     }
 }
 
+/// Suma de los cargos que se cobran todos los meses: lo que se añade a cada cuota.
+pub fn cargos_al_mes(cargos: &[Cargo]) -> Dinero {
+    cargos.iter().filter(|c| c.cada == 1).map(|c| c.monto).sum()
+}
+
+/// Lo que cuestan en un año los cargos fijos. Los que son por uso o de una vez no cuentan.
+pub fn cargos_al_anio(cargos: &[Cargo]) -> Dinero {
+    cargos
+        .iter()
+        .filter(|c| c.cada > 0)
+        .map(|c| c.monto * Decimal::from(12 / c.cada))
+        .sum()
+}
+
 /// Tasa mensual (fracción) a partir de un porcentaje mensual o efectivo anual.
 pub fn tasa_mensual(porcentaje: Dinero, anual: bool) -> Dinero {
     let t = porcentaje / Decimal::ONE_HUNDRED;
@@ -380,6 +394,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::TipoCargo;
     use rust_decimal_macros::dec;
 
     const PAGADO: i64 = 1;
@@ -402,6 +417,7 @@ mod tests {
             origen: None,
             fecha_pago: None,
             recurrente_id: None,
+            cargos: Dinero::ZERO,
         }
     }
 
@@ -546,6 +562,7 @@ mod tests {
             dia_corte: None,
             dia_pago: None,
             origen: None,
+            cargos: vec![],
         };
         let s = saldo_tarjeta(&t, &[]);
         assert_eq!(s.disponible, Some(dec!(3799999.50)));
@@ -556,5 +573,25 @@ mod tests {
         assert_eq!(redondear(dec!(12345.3000000003)), dec!(12345.30));
         assert_eq!(redondear(dec!(-1.00999999977648)), dec!(-1.01));
         assert_eq!(redondear(dec!(0.005)), dec!(0.01));
+    }
+
+    #[test]
+    fn suma_los_cargos_segun_cada_cuanto_se_cobran() {
+        let c = |tipo, monto, cada| Cargo {
+            tipo,
+            nombre: "x".into(),
+            monto,
+            cada,
+        };
+        let v = [
+            c(TipoCargo::Manejo, dec!(30000), 3),
+            c(TipoCargo::Seguro, dec!(8000.50), 1),
+            c(TipoCargo::Seguro, dec!(2000), 1),
+            c(TipoCargo::Comision, dec!(50000), 12),
+            c(TipoCargo::Comision, dec!(6900), 0),
+        ];
+        assert_eq!(cargos_al_mes(&v), dec!(10000.50));
+        assert_eq!(cargos_al_anio(&v), dec!(290006.00));
+        assert_eq!(cargos_al_anio(&[]), dec!(0));
     }
 }
