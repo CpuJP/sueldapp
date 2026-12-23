@@ -495,3 +495,32 @@ fn v0_10_0_conserva_el_saldo_de_las_tarjetas_de_la_0_9_2() {
     assert_eq!(saldo(&abrir(&ruta).unwrap()), "800.4");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// La 0.10.1 no toca la base: volver a abrir una de la 0.10.0 conserva el saldo y su fecha.
+#[test]
+fn v0_10_1_no_cambia_una_base_de_la_0_10_0() {
+    let dir = std::env::temp_dir().join(format!("sueldapp-v0101-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ruta = dir.join("base.sqlite3");
+    let _ = std::fs::remove_file(&ruta);
+    let leer = |c: &rusqlite::Connection| {
+        let version: i64 = c
+            .query_row("PRAGMA user_version", [], |f| f.get(0))
+            .unwrap();
+        (version, repo::tarjeta(c, 1).unwrap())
+    };
+    let c = abrir(&ruta).unwrap();
+    c.execute_batch(
+        "INSERT INTO meses (id, anio, mes) VALUES (1, 2026, 12);
+         INSERT INTO tarjetas (id, nombre, saldo, pagado_base, saldo_fecha)
+         VALUES (1, 'Azul', '900', '0', '2026-12-01');
+         INSERT INTO gastos (id, mes_id, concepto, monto, estado_id, tarjeta_id)
+         SELECT 1, 1, 'Pago', '300', id, 1 FROM estados WHERE cuenta_pagado LIMIT 1;",
+    )
+    .unwrap();
+    let antes = leer(&c);
+    drop(c);
+    assert_eq!(leer(&abrir(&ruta).unwrap()), antes);
+    assert_eq!(antes.1.saldo.unwrap().to_string(), "600");
+    let _ = std::fs::remove_dir_all(&dir);
+}

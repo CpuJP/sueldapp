@@ -6,6 +6,8 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Sin publicar]
 
+## [0.10.1] - 2026-12-23
+
 ### Corregido
 
 - En Linux, el dock y el selector de ventanas muestran el ícono y el nombre de Sueldapp en vez de «Desconocido».
@@ -200,7 +202,8 @@ Primera versión alpha.
   navegación completa con teclado.
 - Instaladores para Linux (x64 y ARM64) y Windows (x64 y ARM64).
 
-[Sin publicar]: https://github.com/CpuJP/sueldapp/compare/v0.10.0...HEAD
+[Sin publicar]: https://github.com/CpuJP/sueldapp/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/CpuJP/sueldapp/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/CpuJP/sueldapp/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/CpuJP/sueldapp/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/CpuJP/sueldapp/compare/v0.9.0...v0.9.1
