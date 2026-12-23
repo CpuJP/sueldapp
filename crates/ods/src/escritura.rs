@@ -207,6 +207,7 @@ pub fn tablas(c: &Connection) -> Result<Vec<Tabla>, Error> {
                 "dia_corte",
                 "dia_pago",
                 "origen",
+                "saldo_fecha",
             ],
             filas: tarjetas
                 .iter()
@@ -218,7 +219,8 @@ pub fn tablas(c: &Connection) -> Result<Vec<Tabla>, Error> {
                         t.saldo,
                         t.dia_corte.map(i64::from),
                         t.dia_pago.map(i64::from),
-                        t.origen.clone()
+                        t.origen.clone(),
+                        t.saldo_fecha.clone()
                     ]
                 })
                 .collect(),
@@ -675,6 +677,7 @@ pub fn restaurar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<()
             nombre: f.txt("nombre"),
             cupo: f.dec("cupo")?,
             saldo: f.dec("saldo")?,
+            saldo_fecha: f.txt_opc("saldo_fecha"),
             dia_corte: dia("dia_corte")?,
             dia_pago: dia("dia_pago")?,
             origen: f.txt_opc("origen"),
@@ -765,6 +768,10 @@ pub fn restaurar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<()
         g.validar()?;
         repo::restaurar_gasto(c, &g)?;
         conteos.gastos += 1;
+    }
+    // El saldo exportado ya descuenta los pagos que se acaban de restaurar.
+    for id in repo::listar_tarjetas(c)?.iter().filter_map(|t| t.id) {
+        repo::fijar_saldo(c, id)?;
     }
     for f in leer("Ingresos")? {
         let i = Ingreso {

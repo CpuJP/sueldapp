@@ -62,7 +62,8 @@ fn base_con_datos() -> sueldapp_almacen::Connection {
             id: None,
             nombre: "Tarjeta Azul".into(),
             cupo: Some(d("5000000")),
-            saldo: None,
+            saldo: Some(d("900000")),
+            saldo_fecha: Some("2026-10-01".into()),
             dia_corte: Some(15),
             dia_pago: None,
             origen: None,
@@ -220,6 +221,11 @@ fn restaura_una_exportacion_antigua() {
     let mut t = tablas(&original).unwrap();
     let nuevas = ["Recurrentes", "Cargos", "Comprobantes", "ReglasComprobante"];
     t.retain(|x| !nuevas.contains(&x.nombre));
+    let tar = t.iter_mut().find(|x| x.nombre == "Tarjetas").unwrap();
+    assert_eq!(tar.encabezados.pop(), Some("saldo_fecha"));
+    for f in &mut tar.filas {
+        f.pop();
+    }
     let g = t.iter_mut().find(|x| x.nombre == "Gastos").unwrap();
     for columna in ["recurrente_id", "cargos", "falta_comprobante"] {
         let i = g.encabezados.iter().position(|e| *e == columna).unwrap();
@@ -235,7 +241,10 @@ fn restaura_una_exportacion_antigua() {
     assert!(inf.ok, "{}", inf.resumen());
     assert!(repo::listar_recurrentes(&nueva).unwrap().is_empty());
     assert!(repo::listar_deudas(&nueva).unwrap()[0].cargos.is_empty());
-    assert!(repo::listar_tarjetas(&nueva).unwrap()[0].cargos.is_empty());
+    let tarjeta = repo::listar_tarjetas(&nueva).unwrap().remove(0);
+    assert!(tarjeta.cargos.is_empty());
+    let antes = repo::listar_tarjetas(&original).unwrap().remove(0);
+    assert_eq!((tarjeta.saldo, tarjeta.saldo_fecha), (antes.saldo, None));
     assert_eq!(repo::todos_gastos(&nueva).unwrap().len(), 3);
 }
 

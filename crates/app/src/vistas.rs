@@ -1677,18 +1677,24 @@ pub struct TarjetaEntrada {
     pub cargos: Vec<CargoEntrada>,
 }
 
-pub fn guardar_tarjeta(c: &Connection, tarjeta: TarjetaEntrada) -> R<Tarjeta> {
+/// `hoy` (`AAAA-MM-DD`) queda como fecha del saldo si cambió.
+pub fn guardar_tarjeta(c: &Connection, tarjeta: TarjetaEntrada, hoy: &str) -> R<Tarjeta> {
     let tx = c.unchecked_transaction().map_err(e)?;
     let previo = tarjeta
         .id
         .map(|id| repo::tarjeta(&tx, id))
         .transpose()
         .map_err(e)?;
+    let saldo = monto_opcional(&tarjeta.saldo)?;
     let t = Tarjeta {
         id: tarjeta.id,
         nombre: tarjeta.nombre,
         cupo: monto_opcional(&tarjeta.cupo)?,
-        saldo: monto_opcional(&tarjeta.saldo)?,
+        saldo,
+        saldo_fecha: match &previo {
+            Some(p) if p.saldo == saldo => p.saldo_fecha.clone(),
+            _ => saldo.map(|_| hoy.into()),
+        },
         dia_corte: tarjeta.dia_corte,
         dia_pago: tarjeta.dia_pago,
         origen: previo.and_then(|p| p.origen),
@@ -2694,6 +2700,7 @@ mod tests {
                     dia_pago: None,
                     cargos,
                 },
+                "2026-12-01",
             )
             .unwrap();
             listar_tarjetas(&c).unwrap().pop().unwrap()
@@ -2855,5 +2862,92 @@ mod tests {
         // Borrar el estado y pasar sus gastos a uno pendiente.
         repo::borrar_estado(&c, pagado, Some(pendiente)).unwrap();
         assert_eq!(faltan(), (0, 0));
+    }
+
+    #[test]
+    fn los_pagos_bajan_el_saldo_de_la_tarjeta() {
+        let c = abrir_memoria().unwrap();
+        let [pagado, pendiente] = ["Pagado", "Pendiente"].map(|n| repo::id_estado(&c, n).unwrap());
+        let tarjeta = |id, nombre: &str, saldo: Option<&str>, hoy: &str| {
+            let datos = TarjetaEntrada {
+                id,
+                nombre: nombre.into(),
+                cupo: Some("1.000.000".into()),
+                saldo: saldo.map(Into::into),
+                dia_corte: None,
+                dia_pago: None,
+                cargos: vec![],
+            };
+            guardar_tarjeta(&c, datos, hoy).unwrap().id
+        };
+        let id = tarjeta(None, "Tarjeta Azul", None, "2026-11-01");
+        let pago = |gasto: Option<i64>, estado_id, monto: &str| {
+            let datos = GastoEntrada {
+                id: gasto,
+                anio: 2026,
+                mes: 12,
+                concepto: "Pago de la tarjeta".into(),
+                monto: monto.into(),
+                estado_id,
+                categoria_id: None,
+                deuda_id: None,
+                tarjeta_id: id,
+                nota: String::new(),
+                fuera_de_bloque: false,
+                fecha_pago: String::new(),
+                comprobantes: vec![],
+                falta_comprobante: false,
+            };
+            guardar_gasto(&c, datos).unwrap().gasto.id
+        };
+        let ver = || {
+            let v = listar_tarjetas(&c).unwrap().remove(0);
+            (
+                v.saldo_texto.unwrap_or_default(),
+                v.disponible.map(|d| d.texto).unwrap_or_default(),
+                v.tarjeta.saldo_fecha.unwrap_or_default(),
+            )
+        };
+        let es = |saldo: &str, disponible: &str, fecha: &str| {
+            assert_eq!(ver(), (saldo.into(), disponible.into(), fecha.into()));
+        };
+        // Lo pagado antes de anotar el saldo ya está contado, y sin saldo no se inventa uno.
+        pago(None, pagado, "100.000");
+        es("", "", "");
+        tarjeta(id, "Tarjeta Azul", Some("800.000"), "2026-12-01");
+        es("$ 800.000,00", "$ 200.000,00", "2026-12-01");
+
+        // Pendiente no baja; pagar, corregir el monto y desmarcar sí se reflejan.
+        let p = pago(None, pendiente, "250.000,50");
+        es("$ 800.000,00", "$ 200.000,00", "2026-12-01");
+        pago(p, pagado, "250.000,50");
+        es("$ 549.999,50", "$ 450.000,50", "2026-12-01");
+        pago(p, pagado, "300.000");
+        es("$ 500.000,00", "$ 500.000,00", "2026-12-01");
+        pago(p, pendiente, "300.000");
+        es("$ 800.000,00", "$ 200.000,00", "2026-12-01");
+        pago(p, pagado, "300.000");
+
+        // Borrar el pago lo devuelve y deshacer lo vuelve a restar.
+        let borrado = borrar_gasto(&c, p.unwrap()).unwrap();
+        es("$ 800.000,00", "$ 200.000,00", "2026-12-01");
+        restaurar_gasto(&c, borrado).unwrap();
+        es("$ 500.000,00", "$ 500.000,00", "2026-12-01");
+
+        // Cambiar otro dato, o borrar la tarjeta y deshacer, no resta los pagos dos veces.
+        tarjeta(id, "Tarjeta Verde", Some("500.000"), "2026-12-05");
+        es("$ 500.000,00", "$ 500.000,00", "2026-12-01");
+        let b = borrar_tarjeta(&c, id.unwrap()).unwrap();
+        restaurar_tarjeta(&c, b).unwrap();
+        es("$ 500.000,00", "$ 500.000,00", "2026-12-01");
+
+        // Anotar otro saldo manda, con su fecha. Pagar de más deja saldo a favor.
+        tarjeta(id, "Tarjeta Verde", Some("610.000"), "2026-12-08");
+        es("$ 610.000,00", "$ 390.000,00", "2026-12-08");
+        pago(None, pagado, "700.000");
+        assert_eq!(
+            repo::tarjeta(&c, id.unwrap()).unwrap().saldo,
+            Some(Decimal::from(-90_000))
+        );
     }
 }

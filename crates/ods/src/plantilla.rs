@@ -363,6 +363,7 @@ pub fn importar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<(),
     }
 
     // Tarjetas.
+    let mut con_saldo = Vec::new();
     for f in filas(hojas, "Tarjetas") {
         let nombre = f.texto("Nombre");
         let datos = (|| -> Result<_, String> {
@@ -395,6 +396,7 @@ pub fn importar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<(),
             nombre: nombre.clone(),
             cupo,
             saldo,
+            saldo_fecha: None,
             dia_corte: corte,
             dia_pago: pago,
             origen: None,
@@ -409,10 +411,15 @@ pub fn importar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<(),
         if !nueva {
             let mut x = repo::tarjeta(c, id)?;
             x.cupo = cupo.or(x.cupo);
-            x.saldo = saldo.or(x.saldo);
+            if saldo.is_some_and(|s| x.saldo != Some(s)) {
+                (x.saldo, x.saldo_fecha) = (saldo, None);
+            }
             x.dia_corte = corte.or(x.dia_corte);
             x.dia_pago = pago.or(x.dia_pago);
             repo::guardar_tarjeta(c, &x)?;
+        }
+        if saldo.is_some() {
+            con_saldo.push(id);
         }
         conteos.tarjetas += 1;
         log.push(LineaLog {
@@ -499,6 +506,7 @@ pub fn importar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<(),
                                 nombre: n.clone(),
                                 cupo: None,
                                 saldo: None,
+                                saldo_fecha: None,
                                 dia_corte: None,
                                 dia_pago: None,
                                 origen: None,
@@ -551,6 +559,10 @@ pub fn importar(c: &Connection, hojas: &[Hoja], inf: &mut Informe) -> Result<(),
             accion: Accion::Importada,
             detalle: format!("gasto \"{concepto}\" {monto}"),
         });
+    }
+    // El saldo de la plantilla es el de hoy: ya cuenta los pagos que vienen en ella.
+    for id in con_saldo {
+        repo::fijar_saldo(c, id)?;
     }
 
     // Ingresos.
@@ -674,7 +686,7 @@ mod tests {
             Dato::Vacio,
         ]];
         t.iter_mut().find(|t| t.nombre == "Tarjetas").unwrap().filas =
-            vec![fila(&["Tarjeta Verde", "5.000.000", "", "15", ""])];
+            vec![fila(&["Tarjeta Verde", "5.000.000", "700.000", "15", ""])];
         let mut b = Cursor::new(Vec::new());
         escribir_ods(&t, &mut b).unwrap();
         b.into_inner()
@@ -721,7 +733,22 @@ mod tests {
             .iter()
             .any(|g| g.monto == Decimal::from_str("18000.5").unwrap()));
         assert_eq!(repo::listar_deudas(&c).unwrap()[0].nombre, "Bici");
-        assert_eq!(repo::listar_tarjetas(&c).unwrap()[0].dia_corte, Some(15));
+        let tarjeta = || repo::listar_tarjetas(&c).unwrap().remove(0);
+        assert_eq!(tarjeta().dia_corte, Some(15));
+        // El saldo escrito ya cuenta los pagos de la misma plantilla.
+        let pago = gastos.iter().find(|g| g.tarjeta_id.is_some()).unwrap();
+        assert_eq!(tarjeta().saldo, Some(700_000.into()));
+        let pagado = repo::id_estado(&c, "Pagado").unwrap();
+        repo::guardar_gasto(
+            &c,
+            &Gasto {
+                estado_id: pagado,
+                ..pago.clone()
+            },
+        )
+        .unwrap();
+        let esperado = Decimal::from(700_000) - pago.monto;
+        assert_eq!(tarjeta().saldo, Some(esperado));
         // Mismo contenido otra vez (forzado): nada nuevo.
         let otra = importar_bytes(&mut c, "p.ods", &bytes, true).unwrap();
         assert!(otra.ok);

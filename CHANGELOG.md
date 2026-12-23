@@ -6,6 +6,10 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Sin publicar]
 
+### Añadido
+
+- El saldo de una tarjeta baja solo cuando marcas como pagado uno de sus pagos, y vuelve si lo desmarcas o lo borras. El disponible se actualiza con él, y la tarjeta muestra la fecha en que anotaste el saldo.
+
 ## [0.9.2] - 2026-12-22
 
 ### Corregido

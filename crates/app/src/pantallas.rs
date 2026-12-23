@@ -14,6 +14,7 @@ use rust_decimal::prelude::ToPrimitive;
 use slint::ComponentHandle;
 use sueldapp_almacen::repo::{self, Catalogo};
 use sueldapp_dominio::calculos::{resumir_estados, SituacionMes};
+use sueldapp_dominio::formato::formatear_fecha;
 use sueldapp_dominio::NOMBRES_MES;
 
 type R = Result<(), String>;
@@ -449,6 +450,17 @@ pub fn tarjetas(ui: &Ventana, est: &mut Estado) -> R {
                 .unwrap_or_default()),
             cupo: s(t.cupo_texto.clone().unwrap_or("—".into())),
             saldo: s(t.saldo_texto.clone().unwrap_or("—".into())),
+            saldo_nota: s(t
+                .tarjeta
+                .saldo_fecha
+                .as_deref()
+                .map(|f| {
+                    format!(
+                        "Saldo anotado el {}, menos los pagos hechos desde entonces.",
+                        formatear_fecha(f)
+                    )
+                })
+                .unwrap_or_default()),
             disponible: s(t
                 .disponible
                 .as_ref()

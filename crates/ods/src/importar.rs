@@ -411,6 +411,7 @@ fn asegurar_tarjeta(c: &Connection, nombre: &str, origen: &str) -> Result<i64, E
             nombre: nombre.into(),
             cupo: None,
             saldo: None,
+            saldo_fecha: None,
             dia_corte: None,
             dia_pago: None,
             origen: Some(origen.into()),

@@ -7,6 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
+use sueldapp_dominio::calculos::saldo_actual;
 use sueldapp_dominio::comprobantes::{huella_valida, Ambito, Comprobante, Regla, TipoArchivo};
 use sueldapp_dominio::{
     Cargo, Decimal, Deuda, Estado, Gasto, Ingreso, Item, Mes, Periodo, Recurrente, Tarjeta,
@@ -747,7 +748,53 @@ fn revincular(c: &Connection, columna: &str, id: i64, gastos: &[i64]) -> Resulta
 
 // ---------- Tarjetas ----------
 
-const COLS_TARJETA: &str = "id, nombre, cupo, saldo, dia_corte, dia_pago, origen";
+const COLS_TARJETA: &str = "id, nombre, cupo, saldo, dia_corte, dia_pago, origen, saldo_fecha";
+
+/// Suma de los pagos pagados de una tarjeta.
+fn pagado_de_tarjeta(c: &Connection, id: i64) -> Resultado<Decimal> {
+    let mut s = c.prepare_cached(
+        "SELECT g.monto FROM gastos g JOIN estados e ON e.id = g.estado_id \
+         WHERE g.tarjeta_id = ?1 AND e.cuenta_pagado",
+    )?;
+    let v = s
+        .query_map([id], |f| dec(f, 0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(v.into_iter().sum())
+}
+
+/// El saldo guardado ya cuenta todo lo pagado hasta ahora: solo lo bajarán los pagos siguientes.
+pub fn fijar_saldo(c: &Connection, id: i64) -> Resultado<()> {
+    c.execute(
+        "UPDATE tarjetas SET pagado_base = ?1 WHERE id = ?2",
+        params![texto(pagado_de_tarjeta(c, id)?), id],
+    )?;
+    Ok(())
+}
+
+/// Tarjetas de antes de la migración 0008: su saldo se queda como estaba.
+pub(crate) fn completar_saldos(c: &Connection) -> Resultado<()> {
+    let mut s = c.prepare("SELECT id FROM tarjetas WHERE pagado_base IS NULL")?;
+    let ids = s
+        .query_map([], |f| f.get(0))?
+        .collect::<Result<Vec<i64>, _>>()?;
+    ids.into_iter().try_for_each(|id| fijar_saldo(c, id))
+}
+
+/// Lo que no está en la fila: los cargos y los pagos que bajan el saldo.
+fn completar_tarjeta(c: &Connection, t: &mut Tarjeta) -> Resultado<()> {
+    t.cargos = cargos(c, "tarjeta_id", t.id)?;
+    if let Some((id, saldo)) = t.id.zip(t.saldo) {
+        let base = c.query_row(
+            "SELECT pagado_base FROM tarjetas WHERE id = ?1",
+            [id],
+            |f| dec_opc(f, 0),
+        )?;
+        if let Some(base) = base {
+            t.saldo = Some(saldo_actual(saldo, base, pagado_de_tarjeta(c, id)?));
+        }
+    }
+    Ok(())
+}
 
 fn fila_tarjeta(f: &Row) -> rusqlite::Result<Tarjeta> {
     Ok(Tarjeta {
@@ -758,6 +805,7 @@ fn fila_tarjeta(f: &Row) -> rusqlite::Result<Tarjeta> {
         dia_corte: f.get(4)?,
         dia_pago: f.get(5)?,
         origen: f.get(6)?,
+        saldo_fecha: f.get(7)?,
         cargos: Vec::new(),
     })
 }
@@ -768,7 +816,7 @@ pub fn listar_tarjetas(c: &Connection) -> Resultado<Vec<Tarjeta>> {
     ))?;
     let mut v: Vec<Tarjeta> = s.query_map([], fila_tarjeta)?.collect::<Result<_, _>>()?;
     for t in &mut v {
-        t.cargos = cargos(c, "tarjeta_id", t.id)?;
+        completar_tarjeta(c, t)?;
     }
     Ok(v)
 }
@@ -782,13 +830,13 @@ pub fn tarjeta(c: &Connection, id: i64) -> Resultado<Tarjeta> {
         )
         .optional()?
         .ok_or(Error::NoEncontrado)?;
-    t.cargos = cargos(c, "tarjeta_id", t.id)?;
+    completar_tarjeta(c, &mut t)?;
     Ok(t)
 }
 
 fn insertar_tarjeta(c: &Connection, t: &Tarjeta, id: Option<i64>) -> Resultado<i64> {
     c.execute(
-        &format!("INSERT INTO tarjetas ({COLS_TARJETA}) VALUES (?1,?2,?3,?4,?5,?6,?7)"),
+        &format!("INSERT INTO tarjetas ({COLS_TARJETA}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"),
         params![
             id,
             t.nombre.trim(),
@@ -796,7 +844,8 @@ fn insertar_tarjeta(c: &Connection, t: &Tarjeta, id: Option<i64>) -> Resultado<i
             texto_opc(t.saldo),
             t.dia_corte,
             t.dia_pago,
-            t.origen
+            t.origen,
+            t.saldo_fecha
         ],
     )?;
     Ok(c.last_insert_rowid())
@@ -808,7 +857,7 @@ pub fn guardar_tarjeta(c: &Connection, t: &Tarjeta) -> Resultado<Tarjeta> {
         Some(id) => {
             let n = c.execute(
                 "UPDATE tarjetas SET nombre=?1, cupo=?2, saldo=?3, dia_corte=?4, dia_pago=?5, \
-                 origen=?6 WHERE id=?7",
+                 origen=?6, saldo_fecha=?8 WHERE id=?7",
                 params![
                     t.nombre.trim(),
                     texto_opc(t.cupo),
@@ -816,7 +865,8 @@ pub fn guardar_tarjeta(c: &Connection, t: &Tarjeta) -> Resultado<Tarjeta> {
                     t.dia_corte,
                     t.dia_pago,
                     t.origen,
-                    id
+                    id,
+                    t.saldo_fecha
                 ],
             )?;
             exigir_cambio(n)?;
@@ -824,6 +874,7 @@ pub fn guardar_tarjeta(c: &Connection, t: &Tarjeta) -> Resultado<Tarjeta> {
         }
         None => insertar_tarjeta(c, t, None)?,
     };
+    fijar_saldo(c, id)?;
     if t.id.is_some() || !t.cargos.is_empty() {
         poner_cargos(c, "tarjeta_id", id, &t.cargos)?;
     }
@@ -841,6 +892,7 @@ pub fn restaurar_tarjeta(c: &Connection, t: &Tarjeta, pagos: &[i64]) -> Resultad
     let id = insertar_tarjeta(c, t, t.id)?;
     poner_cargos(c, "tarjeta_id", id, &t.cargos)?;
     revincular(c, "tarjeta_id", id, pagos)?;
+    fijar_saldo(c, id)?;
     tarjeta(c, id)
 }
 
@@ -1400,6 +1452,7 @@ mod tests {
             nombre: "Tarjeta Azul".into(),
             cupo: None,
             saldo: None,
+            saldo_fecha: None,
             dia_corte: None,
             dia_pago: None,
             origen: Some("Hoja!A1".into()),

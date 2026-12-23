@@ -360,6 +360,9 @@ component FilaTarjeta inherits VerticalLayout {
             valor: root.t.total-pagado;
         }
     }
+    if root.t.saldo-nota != "": Ayuda {
+        text: root.t.saldo-nota;
+    }
     if root.t.cargos != "": Dato {
         etiqueta: "Cargos:";
         valor: root.t.cargos;

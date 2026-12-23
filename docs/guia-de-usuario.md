@@ -185,6 +185,13 @@ y la app crea el pago de cada mes por ti. Arriba ves cuánto suman al mes y al a
 Anota el cupo, el saldo que debes, el día de corte y el día de pago. La app calcula el disponible
 y lista los pagos de cada mes.
 
+**El saldo baja solo con los pagos.** Al marcar como pagado un pago de la tarjeta, se resta del saldo y
+sube el disponible; si lo desmarcas o lo borras, vuelve. La app no conoce tus compras, los intereses ni
+las comisiones: cuando no coincida con tu banco, edita la tarjeta y escribe el saldo que ves allí. Debajo
+aparece la fecha en que lo anotaste.
+
+Si registras tarde un pago que el saldo ya contaba, también se resta: corrige el saldo después.
+
 En **Cuota de manejo, comisiones y seguros** anotas lo que te cobra el banco, con tantas comisiones y
 seguros como tengas. La tarjeta muestra cada uno y cuánto suman al mes y al año. No crean ni cambian
 gastos, porque suelen venir en el extracto que ya pagas.

@@ -448,3 +448,50 @@ fn v0_9_2_no_cambia_una_base_de_la_0_9_1() {
     assert_eq!(antes.1.comprobantes.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// El saldo ya anotado se queda como estaba; solo lo bajan los pagos que vengan después.
+#[test]
+fn v0_10_0_conserva_el_saldo_de_las_tarjetas_de_la_0_9_2() {
+    let dir = std::env::temp_dir().join(format!("sueldapp-v0100-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ruta = dir.join("base.sqlite3");
+    let _ = std::fs::remove_file(&ruta);
+    {
+        let c = rusqlite::Connection::open(&ruta).unwrap();
+        for sql in [
+            include_str!("../migraciones/0001_inicial.sql"),
+            include_str!("../migraciones/0002_fecha_pago.sql"),
+            include_str!("../migraciones/0003_cuotas_deuda.sql"),
+            include_str!("../migraciones/0004_plan_deuda.sql"),
+            include_str!("../migraciones/0005_recurrentes.sql"),
+            include_str!("../migraciones/0006_cargos.sql"),
+            include_str!("../migraciones/0007_comprobantes.sql"),
+        ] {
+            c.execute_batch(sql).unwrap();
+        }
+        c.execute_batch(
+            "PRAGMA user_version = 7;
+             INSERT INTO meses (id, anio, mes) VALUES (1, 2026, 12);
+             INSERT INTO tarjetas (id, nombre, cupo, saldo) VALUES (1, 'Azul', '2000', '900.5');
+             INSERT INTO gastos (id, mes_id, concepto, monto, estado_id, tarjeta_id)
+             SELECT 1, 1, 'Pago', '300.25', id, 1 FROM estados WHERE cuenta_pagado LIMIT 1;
+             INSERT INTO gastos (id, mes_id, concepto, monto, estado_id, tarjeta_id)
+             SELECT 2, 1, 'Pago', '100.1', id, 1 FROM estados WHERE NOT cuenta_pagado LIMIT 1;",
+        )
+        .unwrap();
+    }
+    let saldo = |c: &rusqlite::Connection| {
+        let t = repo::tarjeta(c, 1).unwrap();
+        assert_eq!(t.saldo_fecha, None);
+        t.saldo.unwrap().normalize().to_string()
+    };
+    let c = abrir(&ruta).unwrap();
+    assert_eq!(saldo(&c), "900.5");
+    c.execute_batch("UPDATE gastos SET estado_id = (SELECT estado_id FROM gastos WHERE id = 1)")
+        .unwrap();
+    assert_eq!(saldo(&c), "800.4");
+    // Abrirla otra vez no vuelve a contar los pagos.
+    drop(c);
+    assert_eq!(saldo(&abrir(&ruta).unwrap()), "800.4");
+    let _ = std::fs::remove_dir_all(&dir);
+}

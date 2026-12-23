@@ -1026,6 +1026,7 @@ pub fn guardar(ui: &Ventana, est: &Est) {
                         dia_pago: dia(&f.get_t5())?,
                         cargos: cargos_del_form(&f),
                     },
+                    &crate::estado::hoy_iso(),
                 )?;
                 Ok("Tarjeta guardada.".into())
             }

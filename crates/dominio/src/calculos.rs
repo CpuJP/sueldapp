@@ -299,6 +299,11 @@ pub fn saldo_tarjeta(t: &Tarjeta, pagos: &[Cuota]) -> SaldoTarjeta {
     }
 }
 
+/// Saldo de hoy de una tarjeta: el anotado menos lo pagado desde que se anotó. Negativo: a favor.
+pub fn saldo_actual(anotado: Dinero, pagado_al_anotar: Dinero, pagado_hoy: Dinero) -> Dinero {
+    anotado - (pagado_hoy - pagado_al_anotar)
+}
+
 /// Redondeo de valores importados: 2 decimales, punto medio lejos de cero.
 pub fn redondear(d: Dinero) -> Dinero {
     d.round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
@@ -561,6 +566,7 @@ mod tests {
             nombre: "Tarjeta Azul".into(),
             cupo: Some(dec!(5000000)),
             saldo: Some(dec!(1200000.50)),
+            saldo_fecha: None,
             dia_corte: None,
             dia_pago: None,
             origen: None,
@@ -568,6 +574,18 @@ mod tests {
         };
         let s = saldo_tarjeta(&t, &[]);
         assert_eq!(s.disponible, Some(dec!(3799999.50)));
+    }
+
+    #[test]
+    fn el_saldo_baja_con_los_pagos_posteriores() {
+        assert_eq!(saldo_actual(dec!(900), dec!(300), dec!(300)), dec!(900));
+        assert_eq!(
+            saldo_actual(dec!(900), dec!(300), dec!(500.25)),
+            dec!(699.75)
+        );
+        // Quitar un pago anterior lo devuelve, y pagar de más deja saldo a favor.
+        assert_eq!(saldo_actual(dec!(900), dec!(300), dec!(200)), dec!(1000));
+        assert_eq!(saldo_actual(dec!(900), dec!(0), dec!(1000)), dec!(-100));
     }
 
     #[test]

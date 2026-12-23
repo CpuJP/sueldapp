@@ -16,6 +16,7 @@ const MIGRACIONES: &[&str] = &[
     include_str!("../migraciones/0005_recurrentes.sql"),
     include_str!("../migraciones/0006_cargos.sql"),
     include_str!("../migraciones/0007_comprobantes.sql"),
+    include_str!("../migraciones/0008_saldo_tarjeta.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -116,6 +117,7 @@ pub fn abrir_memoria() -> Resultado<Connection> {
 fn preparar(mut c: Connection) -> Resultado<Connection> {
     c.pragma_update(None, "foreign_keys", "ON")?;
     migrar(&mut c)?;
+    repo::completar_saldos(&c)?;
     Ok(c)
 }
 

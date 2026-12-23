@@ -76,6 +76,7 @@ pub fn sembrar(c: &Connection, carpeta: &Carpeta) -> Resultado<()> {
             nombre: "Tarjeta Azul".into(),
             cupo: Some(d("6000000")),
             saldo: Some(d("2350000")),
+            saldo_fecha: Some("2026-10-01".into()),
             dia_corte: Some(15),
             dia_pago: Some(30),
             origen: None,
@@ -247,6 +248,8 @@ pub fn sembrar(c: &Connection, carpeta: &Carpeta) -> Resultado<()> {
         }
     }
     if let Some(id) = tarjeta {
+        // El saldo de la demo ya cuenta los pagos de arriba.
+        repo::fijar_saldo(c, id)?;
         repo::poner_regla(c, Ambito::Tarjeta(id), Some(Regla::Obligatorio))?;
     }
     Ok(())

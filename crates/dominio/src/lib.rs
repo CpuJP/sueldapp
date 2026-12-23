@@ -105,7 +105,10 @@ pub struct Tarjeta {
     pub id: Option<i64>,
     pub nombre: String,
     pub cupo: Option<Dinero>,
+    /// Lo que se debe hoy: el saldo anotado menos los pagos hechos desde entonces.
     pub saldo: Option<Dinero>,
+    /// Día en que se anotó el saldo, `AAAA-MM-DD`.
+    pub saldo_fecha: Option<String>,
     pub dia_corte: Option<u8>,
     pub dia_pago: Option<u8>,
     pub origen: Option<String>,
@@ -448,6 +451,7 @@ mod tests {
             nombre: "Tarjeta Azul".into(),
             cupo: None,
             saldo: None,
+            saldo_fecha: None,
             dia_corte: Some(32),
             dia_pago: None,
             origen: None,
