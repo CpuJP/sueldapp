@@ -451,6 +451,8 @@ export component Ventana inherits Window {
                 }
             }
             FocusScope {
+                // Queda encima: sin esto se gasta el primer clic en tomar el foco.
+                focus-on-click: false;
                 key-pressed(e) => {
                     if e.text == Key.Escape {
                         Disp.menu-abierto = false;

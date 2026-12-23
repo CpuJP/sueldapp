@@ -6,6 +6,10 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Sin publicar]
 
+### Corregido
+
+- Los gastos de las listas se abren otra vez con un solo clic (desde la 0.9.0 pedían dos). También responden al primer clic el selector **Mes / Año** y el fondo del menú en ventanas estrechas.
+
 ## [0.9.1] - 2026-12-22
 
 ### Corregido

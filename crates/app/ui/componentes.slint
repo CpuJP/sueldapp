@@ -518,6 +518,8 @@ export component Segmentado inherits Rectangle {
         }
     }
     fs := FocusScope {
+        // Queda encima: sin esto se gasta el primer clic en tomar el foco.
+        focus-on-click: false;
         key-pressed(e) => {
             if e.text == Key.RightArrow && root.indice < root.opciones.length - 1 {
                 root.indice += 1;
@@ -826,6 +828,8 @@ component FilaGasto inherits Rectangle {
         width: parent.width;
     }
     fs := FocusScope {
+        // Queda encima: sin esto se gasta el primer clic en tomar el foco.
+        focus-on-click: false;
         key-pressed(e) => {
             if e.text == " " || e.text == "\n" {
                 root.abrir(root.fila.id);

@@ -319,6 +319,10 @@ pub fn iniciar(ui: &Ventana, est: &Est, carpeta: PathBuf) {
                         eprintln!("casillas: {e}");
                         let _ = std::fs::write(carpeta.join("prueba-casillas-fallo.txt"), &e);
                     }
+                    if let Err(e) = probar_un_clic(&ui, &est) {
+                        eprintln!("un clic: {e}");
+                        let _ = std::fs::write(carpeta.join("prueba-un-clic-fallo.txt"), &e);
+                    }
                 }
                 Some(Paso::Comprobantes(paso, nombre)) => match paso(&ui, &est) {
                     Ok(()) if nombre.is_empty() => {}
@@ -458,6 +462,59 @@ fn probar_casillas(ui: &Ventana, est: &Est) -> Result<(), String> {
         (900.0, 700.0),
         (100, 300),
     )?;
+    Ok(())
+}
+
+/// Un control sin foco debe responder al primer clic, no gastarlo en tomar el foco.
+fn probar_un_clic(ui: &Ventana, est: &Est) -> Result<(), String> {
+    let clic = |x: f32, y: f32| {
+        pulsar(ui, x, y);
+        soltar(ui, x, y);
+    };
+    let abierto = || match est.borrow().form {
+        Some(crate::estado::Formulario::Gasto { id, .. }) => id,
+        _ => None,
+    };
+    tamano(ui, 1280.0, 840.0);
+    navegar(ui, est, 2);
+    // Ubicar una fila y pulsar la de encima, que aún no tiene el foco. Cada fila mide 58.
+    let y = (500..820)
+        .rev()
+        .step_by(4)
+        .find(|y| {
+            clic(500.0, *y as f32);
+            abierto().is_some()
+        })
+        .ok_or("no se encontró ningún gasto en la lista")?;
+    let primero = abierto();
+    ui.global::<Form>().invoke_cancelar();
+    clic(500.0, (y - 58) as f32);
+    let segundo = abierto();
+    ui.global::<Form>().invoke_cancelar();
+    if segundo.is_none() || segundo == primero {
+        return Err("un gasto de la lista no abrió con un clic".into());
+    }
+
+    // Selector Mes / Año: ubicar «Año», y repetir con la pantalla recién abierta.
+    let r = ui.global::<crate::ResumenD>();
+    navegar(ui, est, 1);
+    let x = (700..1240)
+        .step_by(6)
+        .find(|x| {
+            clic(*x as f32, 50.0);
+            r.get_modo() == 1
+        })
+        .ok_or("no se encontró el selector de año")?;
+    r.set_modo(0);
+    navegar(ui, est, 2);
+    navegar(ui, est, 1);
+    clic(x as f32, 50.0);
+    let modo = r.get_modo();
+    r.set_modo(0);
+    navegar(ui, est, 1);
+    if modo != 1 {
+        return Err("el selector Mes / Año no cambió con un clic".into());
+    }
     Ok(())
 }
 
