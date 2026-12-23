@@ -6,6 +6,8 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Sin publicar]
 
+## [0.9.2] - 2026-12-22
+
 ### Corregido
 
 - Los gastos de las listas se abren otra vez con un solo clic (desde la 0.9.0 pedían dos). También responden al primer clic el selector **Mes / Año** y el fondo del menú en ventanas estrechas.
@@ -188,7 +190,8 @@ Primera versión alpha.
   navegación completa con teclado.
 - Instaladores para Linux (x64 y ARM64) y Windows (x64 y ARM64).
 
-[Sin publicar]: https://github.com/CpuJP/sueldapp/compare/v0.9.1...HEAD
+[Sin publicar]: https://github.com/CpuJP/sueldapp/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/CpuJP/sueldapp/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/CpuJP/sueldapp/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/CpuJP/sueldapp/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/CpuJP/sueldapp/compare/v0.7.1...v0.8.0

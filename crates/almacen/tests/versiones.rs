@@ -419,3 +419,32 @@ fn v0_9_1_no_cambia_el_esquema_de_la_0_9_0() {
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// La 0.9.2 solo cambia la interfaz: volver a abrir una base de la 0.9.1 no la toca.
+#[test]
+fn v0_9_2_no_cambia_una_base_de_la_0_9_1() {
+    let dir = std::env::temp_dir().join(format!("sueldapp-v092-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ruta = dir.join("base.sqlite3");
+    let _ = std::fs::remove_file(&ruta);
+    let leer = |c: &rusqlite::Connection| {
+        let version: i64 = c
+            .query_row("PRAGMA user_version", [], |f| f.get(0))
+            .unwrap();
+        (version, repo::gasto(c, 1).unwrap())
+    };
+    let c = abrir(&ruta).unwrap();
+    c.execute_batch(
+        "INSERT INTO meses (id, anio, mes) VALUES (1, 2026, 12);
+         INSERT INTO gastos (id, mes_id, concepto, monto, estado_id)
+         SELECT 1, 1, 'Arriendo', '100', id FROM estados LIMIT 1;
+         INSERT INTO comprobantes (gasto_id, huella, nombre, tipo, tamano)
+         VALUES (1, printf('%064d', 7), 'Recibo.pdf', 'pdf', 10);",
+    )
+    .unwrap();
+    let antes = leer(&c);
+    drop(c);
+    assert_eq!(leer(&abrir(&ruta).unwrap()), antes);
+    assert_eq!(antes.1.comprobantes.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
