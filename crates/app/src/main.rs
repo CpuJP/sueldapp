@@ -67,6 +67,8 @@ fn main() -> Result<(), slint::PlatformError> {
         std::env::set_var("SLINT_BACKEND", "winit-software");
     }
     let ui = Ventana::new()?;
+    // El nombre de sueldapp.desktop: sin él, el escritorio muestra la ventana sin ícono ni nombre.
+    slint::set_xdg_app_id("sueldapp")?;
     let est: Est = Rc::new(RefCell::new(Estado::nuevo(c)));
     if demo_activo {
         est.borrow_mut().resumen = (2026, 10);

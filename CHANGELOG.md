@@ -6,6 +6,10 @@ El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y e
 
 ## [Sin publicar]
 
+### Corregido
+
+- En Linux, el dock y el selector de ventanas muestran el ícono y el nombre de Sueldapp en vez de «Desconocido».
+
 ## [0.10.0] - 2026-12-23
 
 ### Añadido
