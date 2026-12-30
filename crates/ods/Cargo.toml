@@ -9,7 +9,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 rust_decimal = "1.43.0"
 serde = { version = "1.0.229", features = ["derive"] }
